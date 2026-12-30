@@ -111,3 +111,5 @@ Không sử dụng tài khoản hoặc mật khẩu mẫu ghi trong tài liệu 
 
 - Xóa đơn yêu cầu chỉ cho Admin/Manager trong phạm vi chi nhánh và chỉ khi đơn đang chờ. Đơn đã duyệt/từ chối không được xóa. Web/Mobile có nút xóa kèm xác nhận trong chi tiết đơn.
 - Đã bỏ alias `DELETE /api/employees/:id`; nhân viên thôi việc qua `POST /api/employees/:id/leave`, giữ nguyên hồ sơ và lịch sử.
+
+- `AttendanceConfig.requireWifi` mặc định `true`. Admin/Manager bật/tắt trong cấu hình chấm công theo phạm vi; backend áp dụng cho check-in/check-out/chấm công kép. Mobile tải cấu hình trước thao tác, chỉ bỏ đọc Wi-Fi khi nhận rõ `requireWifi: false`. Cần migration `20261229040000_attendance_require_wifi`.

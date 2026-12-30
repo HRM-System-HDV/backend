@@ -13,7 +13,7 @@ const { ValidationError, ForbiddenError, NotFoundError, ConflictError, InternalS
 const DEFAULT_CONFIG = Object.freeze({ gracePeriodMinutes: 0, checkoutWindowMinutes: 60,
   shiftSwapMode: "manager_approval", latePenaltyPct: 10, earlyLeavePenaltyPct: 10,
   earlyCheckinMinutes: 15, allowDoubleCheckin: false, doubleCheckinEarlyMinutes: 0,
-  doubleCheckinLateMinutes: 0, requireReasonSwap: true });
+  doubleCheckinLateMinutes: 0, requireReasonSwap: true, requireWifi: true });
 const models = ["shiftTemplate", "shift", "attendance", "shiftRegistration", "task", "attendanceConfig"];
 const memory = Object.fromEntries(models.map((key) => [key, []]));
 let memoryQueue = Promise.resolve();
@@ -127,7 +127,7 @@ async function updateConfig(payload, caller, requestedBranchId) {
   if (caller.role === "manager" && !branchId) throw new ForbiddenError("Tài khoản quản lý chưa được gán chi nhánh để cấu hình");
   const data = fields(payload, Object.keys(DEFAULT_CONFIG));
   for (const [key, value] of Object.entries(data)) {
-    if (["allowDoubleCheckin", "requireReasonSwap"].includes(key)) { if (typeof value !== "boolean") fail(`${key} phải là boolean`); }
+    if (["allowDoubleCheckin", "requireReasonSwap", "requireWifi"].includes(key)) { if (typeof value !== "boolean") fail(`${key} phải là boolean`); }
     else if (key === "shiftSwapMode") { if (!["manager_approval", "mutual_acceptance"].includes(value)) fail("Chế độ đổi ca không hợp lệ"); }
     else if (!Number.isInteger(value) || value < 0 || (key.endsWith("Pct") && value > 100)) fail(`Giá trị ${key} không hợp lệ`);
   }
@@ -184,6 +184,29 @@ async function listShifts(query = {}, caller) {
   return (await rows("shift")).filter((r) => allowed.has(r.employeeId) && (!query.workDate || time.day(r.workDate) === query.workDate) && (!query.month || time.day(r.workDate).startsWith(query.month)))
     .map((r) => { const branchId = r.branchId ?? byEmployee.get(r.employeeId)?.branchId ?? null;
       return shiftProjection({ ...r, branchId }, attendance.find((a) => a.shiftId === r.id), pickConfig(cfgRows, branchId)); });
+}
+async function listShiftSummary(caller) {
+  requireCaller(caller);
+  const db = database.getPrisma();
+  const shifts = db ? await db.shift.findMany({
+    where: { status: { not: "đã hủy" } },
+    select: { workDate: true, templateId: true, scheduledStart: true, scheduledEnd: true, employeeId: true },
+    orderBy: [{ workDate: "asc" }, { scheduledStart: "asc" }, { id: "asc" }],
+  }) : memory.shift.filter((shift) => shift.status !== "đã hủy");
+  const groups = new Map();
+  for (const shift of shifts) {
+    const workDate = time.day(shift.workDate);
+    const key = `${workDate}:${shift.templateId}`;
+    if (!groups.has(key)) {
+      const { templateId, scheduledStart, scheduledEnd } = shift;
+      groups.set(key, { workDate, templateId, scheduledStart, scheduledEnd, employees: new Set() });
+    }
+    groups.get(key).employees.add(shift.employeeId);
+  }
+  return [...groups.values()].map(({ employees, ...summary }) => ({
+    ...summary,
+    staffCount: employees.size,
+  }));
 }
 // Lấy ca "thô" (KHÔNG kèm chấm công) — dùng nội bộ cho các thao tác ghi
 // (sửa/xóa ca, ghi chấm công, kiểm tra quyền chấm công).
@@ -344,7 +367,9 @@ async function attendanceAccess(payload, caller) {
   if (payload.employeeId && payload.employeeId !== shift.employeeId) throw new ForbiddenError("Nhân viên không khớp ca");
   if (shift.status === "đã hủy") throw new ConflictError("Ca đã hủy không được chấm công");
   // Chấm công là thao tác tạo mới trên ca của nhân viên => nhân viên đã nghỉ việc thì chặn.
-  const employee = await employeeScope(shift.employeeId, caller, { requireActive: true }); await wifi(employee, payload);
+  const employee = await employeeScope(shift.employeeId, caller, { requireActive: true });
+  const cfg = await configValue(null, shift.branchId);
+  if (cfg.requireWifi !== false) await wifi(employee, payload);
   return { shift, employee };
 }
 async function checkin(payload, caller) {
@@ -513,6 +538,6 @@ async function deleteTask(key, caller) {
   await IntegrationClient.deleteFileByUrl(row.proofPhotoUrl); return { ok: true };
 }
 module.exports = { getConfig, updateConfig, listTemplates, createTemplate, updateTemplate, deleteTemplate,
-  listShifts, createShift, updateShift, swapShiftEmployees, deleteShift, getShiftById, registerShift, listRegistrations, deleteRegistration,
+  listShifts, listShiftSummary, createShift, updateShift, swapShiftEmployees, deleteShift, getShiftById, registerShift, listRegistrations, deleteRegistration,
   checkin, checkout, doubleAttendance, saveAttendance, listAttendance,
   listTasks, createTask, updateTask, deleteTask, getTaskById };

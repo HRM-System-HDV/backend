@@ -236,6 +236,7 @@ model AttendanceConfig {
   doubleCheckinEarlyMinutes Int           @default(0)
   doubleCheckinLateMinutes  Int           @default(0)
   requireReasonSwap         Boolean       @default(true)
+  requireWifi               Boolean       @default(true)
 
   @@unique([branchId])
   @@map("attendance_configs")
