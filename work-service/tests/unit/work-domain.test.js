@@ -42,6 +42,23 @@ test("date/overnight boundaries and invalid dates", () => {
   const b = clock.bounds({ workDate: "2026-11-12", scheduledStart: "22:00", scheduledEnd: "06:00" });
   assert.equal((b.end - b.start) / 3600000, 8);
 });
+test("shift summary counts assignments across branches without exposing employee details", async (t) => {
+  const f = await fixture(t);
+  const colleague = employee();
+  const cancelledEmployee = employee();
+  const assignment = { templateId: f.template.id, workDate: "2026-11-12" };
+  await service.createShift({ ...assignment, employeeId: colleague.id, branchId: colleague.branchId }, admin);
+  const cancelled = await service.createShift({
+    ...assignment, employeeId: cancelledEmployee.id, branchId: cancelledEmployee.branchId,
+  }, admin);
+  await service.updateShift(cancelled.id, { status: "đã hủy" }, admin);
+  const summary = await service.listShiftSummary(f.actor);
+  assert.deepEqual(summary.filter((row) => row.templateId === f.template.id), [{
+    ...assignment, scheduledStart: "07:00", scheduledEnd: "12:00", staffCount: 2,
+  }]);
+  const personal = await service.listShifts({ employeeId: f.e.id }, f.actor);
+  assert.deepEqual(personal.map((row) => row.id), [f.shift.id]);
+});
 test("concurrent duplicate assignment rejected; overlap rejected; adjacent ca permitted", async (t) => {
   const f = await fixture(t);
   const results = await Promise.allSettled([1, 2].map(() => service.createShift({ employeeId: f.e.id, branchId: f.e.branchId, templateId: f.template.id, workDate: "2026-11-13" }, admin)));
@@ -256,4 +273,17 @@ test("ca mẫu có giờ bắt đầu bằng giờ kết thúc bị từ chối;
   await assert.rejects(service.updateTemplate(tpl.id, { endTime: "07:00" }, admin), { status: 400 });
   await assert.rejects(service.updateTemplate(tpl.id, { startTime: "12:00" }, admin), { status: 400 });
   assert.equal((await service.updateTemplate(tpl.id, { endTime: "11:00" }, admin)).endTime, "11:00");
+});
+
+test("requireWifi switch is enforced by backend for check-in and checkout", async (t) => {
+  const f=await fixture(t);f.setTime("2026-11-12T07:00:00+07:00");
+  await assert.rejects(service.checkin({shiftId:f.shift.id},f.actor),{status:403});
+  await service.updateConfig({requireWifi:false},admin,f.e.branchId);
+  assert.ok((await service.checkin({shiftId:f.shift.id},f.actor)).checkIn);
+  f.setTime("2026-11-12T12:00:00+07:00");
+  await service.updateConfig({requireWifi:true},admin,f.e.branchId);
+  await assert.rejects(service.checkout({shiftId:f.shift.id,wifi:{bssid:"other"}},f.actor),{status:403});
+  await assert.rejects(service.checkout({shiftId:f.shift.id},f.actor),{status:403});
+  await service.updateConfig({requireWifi:false},admin,f.e.branchId);
+  assert.ok((await service.checkout({shiftId:f.shift.id},f.actor)).checkOut);
 });

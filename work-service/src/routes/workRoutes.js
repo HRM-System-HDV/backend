@@ -5,6 +5,7 @@ router.get("/shifts/registrations", c.listRegistrations);
 router.post("/shifts/register", c.registerShift);
 router.delete("/shifts/registrations/:id", c.deleteRegistration);
 router.get("/shifts", c.listShifts);
+router.get("/shifts/summary", c.listShiftSummary);
 router.post("/shifts", c.createShift);
 router.get("/shifts/:id", c.getShift);
 router.put("/shifts/:id", c.updateShift);
