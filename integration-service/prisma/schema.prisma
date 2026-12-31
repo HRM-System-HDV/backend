@@ -1,9 +1,7 @@
 // Prisma schema — integration-service (Port 4005)
 // Database hrm_integration: Postgres RIÊNG của service này (single-tenant, không tenantId).
-//   - Môi trường local: container Postgres riêng do docker compose dựng ở cổng 5437
-//     (xem DATABASE_URL trong .env: postgresql://...@localhost:5437/hrm_integration).
-//   - Triển khai production: trỏ DATABASE_URL sang Postgres/Supabase riêng của service;
-//     không dùng chung link với service khác (docs/RULES.md §6).
+// Container Postgres của service được cấu hình trong docker-compose.yml ở cổng 5437.
+// DATABASE_URL trong .env trỏ tới hrm_integration trên cổng này.
 //
 // Quy tắc định danh (chốt 12/11/2026):
 //  - id: UUID (uuid(7)) cho mọi khóa chính và khóa ngoại.

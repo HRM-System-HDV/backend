@@ -77,7 +77,8 @@ function positionView(row, employees) {
   return { ...row, isCrossBranch: !row.departmentId, staff: employees.filter(employee => employee.positionId === row.id).length };
 }
 function ensureUniqueMemory(kind, data, id) {
-  const keys = kind === "employee" ? ["email", "employeeCode"] : kind === "branch" ? ["branchCode"] : kind === "department" ? ["departmentCode"] : ["positionCode"];
+  if (kind !== "employee" && kind !== "branch") return;
+  const keys = kind === "employee" ? ["email", "employeeCode"] : ["branchCode"];
   for (const key of keys) if (data[key] && memory[kind].some(row => row.id !== id && row[key] === data[key])) throw new DuplicateError("Email hoặc mã nghiệp vụ đã tồn tại");
 }
 async function insert(kind, data) {

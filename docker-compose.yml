@@ -1,8 +1,7 @@
 services:
   # Mỗi service nghiệp vụ có 1 Postgres RIÊNG BIỆT (server/node/volume/port độc lập) —
   # database-per-service thật sự ở mức hạ tầng: 1 DB sập không kéo theo 4 DB còn lại.
-  # Đây chỉ là hạ tầng DB local để dev/test; app service chạy ngoài Docker bằng `npm run dev`.
-  # Production: mỗi service trỏ 1 link Supabase riêng qua DATABASE_URL (xem .env.example từng service).
+  # Backend chạy trên máy chủ và kết nối đến Postgres qua cổng loopback riêng của mỗi service.
 
   db-identity: # A — 4001
     image: postgres:16-alpine
@@ -14,7 +13,7 @@ services:
       POSTGRES_DB: hrm_identity
     ports:
       # Host dùng 5433..5437 để né container Postgres của dự án khác đang chiếm 5432.
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - hrm-identity-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -32,7 +31,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: hrm_organization
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
       - hrm-organization-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -50,7 +49,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: hrm_work
     ports:
-      - "5435:5432"
+      - "127.0.0.1:5435:5432"
     volumes:
       - hrm-work-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -68,7 +67,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: hrm_payroll
     ports:
-      - "5436:5432"
+      - "127.0.0.1:5436:5432"
     volumes:
       - hrm-payroll-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -86,7 +85,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: hrm_integration
     ports:
-      - "5437:5432"
+      - "127.0.0.1:5437:5432"
     volumes:
       - hrm-integration-pgdata:/var/lib/postgresql/data
     healthcheck:

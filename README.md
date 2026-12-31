@@ -43,7 +43,7 @@ Các script gốc chạy trên Windows và Unix. Với PowerShell chặn `npm.ps
 
 ## Cấu hình và chạy
 
-Sao chép `.env.example` thành `.env` riêng của từng service rồi điền giá trị local. Không commit `.env` thật. `docker-compose.yml` chỉ mô tả hạ tầng năm Postgres riêng trên các cổng 5433–5437; không tự khởi chạy hoặc reset DB khi test.
+Sao chép `.env.example` thành `.env` riêng của từng service rồi điền giá trị local. Không commit `.env` thật. Từ `backend/`, khởi động năm container PostgreSQL bằng `docker compose up -d --wait`. Mỗi container giữ dữ liệu trong volume riêng và chỉ mở cổng trên `127.0.0.1` (5433–5437).
 
 Trong mỗi service:
 
