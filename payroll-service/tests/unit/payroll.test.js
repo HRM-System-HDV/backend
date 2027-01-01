@@ -7,6 +7,8 @@ const db = require("../../src/config/database");
 const realGet = db.getPrisma;
 const Org = require("../../src/clients/OrgClient");
 const Work = require("../../src/clients/WorkClient");
+const Notifications = require("../../src/clients/NotificationClient");
+Notifications.send = async () => {};
 const service = require("../../src/services/PayrollService");
 const admin = { userId: randomUUID(), role: "admin" };
 const branchId = randomUUID();
@@ -90,7 +92,7 @@ test("đọc phiếu chỉ ĐỌC (không ghi DB, không gọi lại Org/Work); 
   assert.equal(list.length, 1); assert.equal(list[0].baseSalary, "150000");
   assert.deepEqual(calls, sauKhiLap);
   await assert.rejects(service.confirmPayslip(slip.id, { ...staff, employeeId: randomUUID() }), /ngoài phạm vi/);
-  await assert.rejects(service.confirmPayslip(slip.id, { userId: randomUUID(), role: "manager", branchId: randomUUID() }), /ngoài phạm vi/);
+  await assert.rejects(service.confirmPayslip(slip.id, { userId: randomUUID(), role: "manager", branchId: slip.branchId }), /Chỉ quản trị viên/);
   // Xác nhận = luồng ghi: tính lại theo mức lương hiện tại rồi chụp bản (BUSINESS.md §6.5).
   const confirmed = await service.confirmPayslip(slip.id, staff);
   assert.equal(confirmed.status, "confirmed"); assert.equal(confirmed.baseSalary, "200000"); assert.equal(confirmed.totalPenalty, "20000");
@@ -231,4 +233,29 @@ test("bankBranch là text tự do: lưu khi tạo, sửa được, xóa được
   assert.equal(updated.bankBranch, "Chi nhánh TP.HCM");
   const cleared = await service.updateBankAccount(account.id, { bankBranch: null }, admin);
   assert.equal(cleared.bankBranch, null);
+});
+
+test("owner can confirm or notify admins; only admin can reopen unpaid slips", async (t) => {
+  const { employee, generate } = fixture();
+  const send = t.mock.method(Notifications, "send", async () => {});
+  const owner = { userId: randomUUID(), employeeId: employee.id, role: "staff" };
+  const slip = await generate();
+  assert.equal(send.mock.calls[0].arguments[0].employeeId, employee.id);
+  await assert.rejects(service.complainPayslip(slip.id, { message: "Kiểm tra" },
+    { ...owner, employeeId: randomUUID() }), { code: "FORBIDDEN" });
+  await service.complainPayslip(slip.id, { message: "Kiểm tra" }, owner);
+  assert.match(send.mock.calls[1].arguments[0].body, /Kiểm tra/);
+  assert.equal(send.mock.calls[1].arguments[0].employeeId, undefined);
+  await service.confirmPayslip(slip.id, owner);
+  await service.confirmPayslip(slip.id, owner);
+  assert.equal(send.mock.calls.length, 3);
+  await assert.rejects(service.reopenPayslip(slip.id, owner), { code: "FORBIDDEN" });
+  const reopened = await service.reopenPayslip(slip.id, admin);
+  assert.equal(reopened.status, "pending_confirmation");
+  assert.equal(reopened.confirmedAt, null);
+  assert.equal(reopened.netSalary, slip.netSalary);
+  await service.confirmPayslip(slip.id, owner);
+  const account = await service.createBankAccount({ accountNumber: randomUUID(), balance: "1000000" }, admin);
+  await service.createPayoutUseCase({ idempotencyKey: randomUUID(), payslipIds: [slip.id], debitAccountId: account.id }, admin);
+  await assert.rejects(service.reopenPayslip(slip.id, admin), /chưa thanh toán/);
 });

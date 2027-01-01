@@ -4,6 +4,7 @@ const { Prisma } = require("@prisma/client");
 const database = require("../config/database");
 const OrgClient = require("../clients/OrgClient");
 const WorkClient = require("../clients/WorkClient");
+const NotificationClient = require("../clients/NotificationClient");
 const { ValidationError, NotFoundError, DuplicateError, InsufficientFundsError, ForbiddenError } = require("../utils/errors");
 const { assertOwnPayslip, scopePayslipQuery, requireAdmin } = require("../utils/caller");
 const { uuid, month, money } = require("../validators/payrollValidator");
@@ -119,8 +120,20 @@ async function generatePayslipUseCase(payload, actor) {
   const adjustments = payslipAdjustments(payload);
   const data = { ...await computed(employeeId, period, payload.bonus ?? 0, employeeCache(), adjustments.penaltyOverride), ...adjustments }; const db = database.getPrisma();
   const create = { employeeId, month: period, ...data, status: "pending_confirmation" };
-  if (db) { try { return await db.payslip.create({ data: create }); } catch (error) { if (error.code === "P2002") throw new DuplicateError("Phiếu lương của nhân viên trong tháng đã tồn tại"); throw error; } }
-  return exclusive(() => { if (memory.payslips.some(p => p.employeeId === employeeId && p.month === period)) throw new DuplicateError("Phiếu lương của nhân viên trong tháng đã tồn tại"); const row = { id: crypto.randomUUID(), ...create, payoutId: null, confirmedBy: null, confirmedAt: null, issuedAt: new Date() }; memory.payslips.push(row); return clone(row); });
+  let created;
+  if (db) {
+    try { created = await db.payslip.create({ data: create }); }
+    catch (error) { if (error.code === "P2002") throw new DuplicateError("Phiếu lương của nhân viên trong tháng đã tồn tại"); throw error; }
+  } else {
+    created = await exclusive(() => {
+      if (memory.payslips.some(p => p.employeeId === employeeId && p.month === period)) throw new DuplicateError("Phiếu lương của nhân viên trong tháng đã tồn tại");
+      const row = { id: crypto.randomUUID(), ...create, payoutId: null, confirmedBy: null, confirmedAt: null, issuedAt: new Date() };
+      memory.payslips.push(row);
+      return clone(row);
+    });
+  }
+  await notifyPayslip(created, "Có phiếu lương mới", "Bạn có thể xem phiếu và xác nhận trong Kỳ lương.");
+  return created;
 }
 async function updatePayslip(id, payload, actor) {
   uuid(id, "id");
@@ -136,6 +149,7 @@ async function updatePayslip(id, payload, actor) {
 async function confirmPayslip(id, actor) {
   uuid(id, "id");
   if (!actor?.userId) throw new ForbiddenError("Thiếu danh tính xác nhận");
+  if (actor.role === "manager") requireAdmin(actor);
   const current = required(await rawPayslip(id), "Không tìm thấy phiếu lương"); assertOwnPayslip(current, actor);
   if (current.status === "confirmed") return current;
   if (current.status !== "pending_confirmation") throw new DuplicateError("Phiếu đã thanh toán");
@@ -143,10 +157,64 @@ async function confirmPayslip(id, actor) {
   // phần chưa xác nhận luôn theo mức lương mới (BUSINESS.md §6.5),
   // phiếu đã xác nhận thì giữ nguyên bản chụp, không tự đổi theo hồ sơ mới.
   const data = await recomputePayslip(current, current.bonus, employeeCache());
-  const patch = { ...data, status: "confirmed", confirmedBy: actor.userId, confirmedAt: new Date() }; const db = database.getPrisma();
-  if (db) { const updated = await db.payslip.updateMany({ where: { id, status: "pending_confirmation", payoutId: null }, data: patch }); if (updated.count !== 1) throw new DuplicateError("Phiếu vừa được xử lý, hãy tải lại"); return db.payslip.findUnique({ where: { id } }); }
-  return exclusive(() => { const row = required(memory.payslips.find(p => p.id === id), "Không tìm thấy phiếu"); if (row.status !== "pending_confirmation") throw new DuplicateError("Phiếu vừa được xử lý"); Object.assign(row, patch); return clone(row); });
+  const patch = { ...data, status: "confirmed", confirmedBy: actor.userId, confirmedAt: new Date() };
+  const confirmed = await transitionPayslip(current, patch);
+  await notifyPayslip(confirmed, "Phiếu lương đã chốt", "Phiếu lương của bạn đã được xác nhận.");
+  return confirmed;
 }
+
+async function transitionPayslip(current, patch) {
+  const db = database.getPrisma();
+  if (db) {
+    const updated = await db.payslip.updateMany({
+      where: { id: current.id, status: current.status, payoutId: null }, data: patch,
+    });
+    if (updated.count !== 1) throw new DuplicateError("Phiếu vừa được xử lý, hãy tải lại");
+    return db.payslip.findUnique({ where: { id: current.id } });
+  }
+  return exclusive(() => {
+    const row = required(memory.payslips.find(p => p.id === current.id), "Không tìm thấy phiếu");
+    if (row.status !== current.status || row.payoutId) throw new DuplicateError("Phiếu vừa được xử lý, hãy tải lại");
+    Object.assign(row, patch);
+    return clone(row);
+  });
+}
+
+async function reopenPayslip(id, actor) {
+  requireAdmin(actor);
+  const current = await getPayslip(id, actor);
+  if (current.status !== "confirmed" || current.payoutId) {
+    throw new DuplicateError("Chỉ được hủy chốt phiếu đã xác nhận và chưa thanh toán");
+  }
+  return transitionPayslip(current, {
+    status: "pending_confirmation", confirmedBy: null, confirmedAt: null,
+  });
+}
+
+async function complainPayslip(id, payload, actor) {
+  const row = await getPayslip(id, actor);
+  if (!actor.employeeId || actor.employeeId !== row.employeeId) {
+    throw new ForbiddenError("Chỉ chủ phiếu được gửi khiếu nại");
+  }
+  const message = typeof payload?.message === "string" ? payload.message.trim() : "";
+  if (!message || message.length > 2000) throw new ValidationError("Nhập nội dung khiếu nại tối đa 2000 ký tự");
+  const employee = await loadEmployee(row.employeeId, employeeCache());
+  await NotificationClient.send({
+    title: `Khiếu nại phiếu lương ${row.month}`,
+    body: `${employee.name || row.employeeId}: ${message}`,
+  });
+  return { sent: true };
+}
+
+async function notifyPayslip(row, title, message) {
+  try {
+    await NotificationClient.send({ employeeId: row.employeeId, title, body: `Kỳ ${row.month}. ${message}` });
+  } catch (error) {
+    // Phiếu đã lưu; lỗi gửi thông báo không được báo thành lỗi lưu phiếu.
+    console.warn("[payroll-service] Không gửi được thông báo", row.id, error.message);
+  }
+}
+
 const payoutInclude = { payslips: { select: { id: true } } };
 async function findByIdempotencyKey(key) { const db = database.getPrisma(); return db ? db.payout.findUnique({ where: { idempotencyKey: key }, include: payoutInclude }) : clone(memory.payouts.find(p => p.idempotencyKey === key)); }
 function payoutInput(payload) {
@@ -203,4 +271,4 @@ async function createPayoutUseCase(payload, actor) {
   }
 }
 async function listPayouts(actor) { requireAdmin(actor); const db = database.getPrisma(); return db ? db.payout.findMany({ orderBy: { createdAt: "desc" }, include: payoutInclude }) : memory.payouts.map(clone); }
-module.exports = { listBankAccounts, createBankAccount, updateBankAccount, deleteBankAccount, calculateSalary, getPayslip, listPayslips, generatePayslipUseCase, updatePayslip, confirmPayslip, createPayoutUseCase, listPayouts, findByIdempotencyKey };
+module.exports = { listBankAccounts, createBankAccount, updateBankAccount, deleteBankAccount, calculateSalary, getPayslip, listPayslips, generatePayslipUseCase, updatePayslip, confirmPayslip, reopenPayslip, complainPayslip, createPayoutUseCase, listPayouts, findByIdempotencyKey };

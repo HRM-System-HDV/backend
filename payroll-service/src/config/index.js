@@ -10,6 +10,7 @@ module.exports = {
   databaseUrl: process.env.DATABASE_URL || "",
   corsOrigin: (process.env.CORS_ORIGIN || "http://localhost:3000").split(","),
   organizationUrl: process.env.ORGANIZATION_URL || "http://localhost:4002",
+  integrationUrl: process.env.INTEGRATION_SERVICE_URL || "http://localhost:4005",
   workUrl: process.env.WORK_URL || "http://localhost:4003",
   internalToken: process.env.INTERNAL_API_TOKEN || "dev_only_internal_token_thay_khi_deploy",
 };

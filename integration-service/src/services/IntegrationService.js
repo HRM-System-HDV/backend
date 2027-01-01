@@ -91,6 +91,56 @@ async function resolveCheckedIn(shift,label) {
   if (state === null) throw error(`Không xác định được trạng thái chấm công của ${label} nên không thể kiểm tra điều kiện đổi ca. Vui lòng thử lại sau.`,409,"CONFLICT");
   return state;
 }
+const shiftRequestTypes = ["leave", "shift_swap"];
+
+function shiftLockWhere(shifts) {
+  const ids = shifts.map(shift => shift.id);
+  return {
+    status: "pending",
+    type: { in: shiftRequestTypes },
+    OR: [
+      { sourceShiftId: { in: ids } },
+      { targetShiftId: { in: ids } },
+      { type: "leave", sourceShiftId: null, employeeId: { in: shifts.map(shift => shift.employeeId) } },
+    ],
+  };
+}
+
+function locksShift(row, shift) {
+  if (row.sourceShiftId === shift.id || row.targetShiftId === shift.id) return true;
+  // Đơn nghỉ ca cũ chỉ lưu ngày và khung giờ trong nội dung.
+  if (row.type !== "leave" || row.sourceShiftId || row.employeeId !== shift.employeeId ||
+      !row.title.startsWith("Xin nghỉ ca:") || String(row.leaveStartDate).slice(0, 10) !== shiftDay(shift)) return false;
+  const times = row.content.match(/^Xin nghỉ ca: .*?\((\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})\) ngày/);
+  return times?.[1] === shift.scheduledStart && times?.[2] === shift.scheduledEnd;
+}
+
+function assertShiftsUnlocked(locks, shifts) {
+  if (locks.some(row => shifts.some(shift => locksShift(row, shift)))) {
+    throw error("Ca đã có yêu cầu đang chờ. Hãy hủy yêu cầu đó trước.", 409, "CONFLICT");
+  }
+}
+
+async function addShiftRequest(data, shifts) {
+  const where = shiftLockWhere(shifts);
+  const db = database.getPrisma();
+  if (!db) {
+    const locks = memory.request.filter(row => matchesWhere(row, where));
+    assertShiftsUnlocked(locks, shifts);
+    return add("request", data);
+  }
+  try {
+    return await db.$transaction(async tx => {
+      const locks = (await tx.request.findMany({ where })).map(serialize);
+      assertShiftsUnlocked(locks, shifts);
+      return serialize(await tx.request.create({ data: dates(data) }));
+    }, { isolationLevel: serializableIsolation() });
+  } catch (e) {
+    if (e.code === "P2034") throw error("Ca vừa được cập nhật. Vui lòng tải lại.", 409, "CONFLICT");
+    throw e;
+  }
+}
+
 async function validateSwap(data) {
   const source=await clients.shift(uuid(data.sourceShiftId,"sourceShiftId"));
   if (source.employeeId !== data.employeeId) throw error("Ca nguồn không thuộc người gửi đơn");
@@ -100,17 +150,20 @@ async function validateSwap(data) {
   if (data.targetEmployeeId === data.employeeId) throw error("Không được nhờ chính mình");
   const targetEmployee=await clients.employee(uuid(data.targetEmployeeId,"targetEmployeeId"));
   if (targetEmployee.branchId !== data.branchId || targetEmployee.status === "nghỉ việc") throw error("Nhân viên đích không thuộc phạm vi làm việc hợp lệ");
+  const selectedShifts = [{ ...source, id: data.sourceShiftId }];
   if (data.targetShiftId) {
     const target=await clients.shift(uuid(data.targetShiftId,"targetShiftId"));
     if (target.employeeId !== data.targetEmployeeId || shiftTimes(target)[0]<=Date.now()) throw error("Ca đích không hợp lệ hoặc đã bắt đầu");
     if (await resolveCheckedIn(target,"ca đích")) throw error("Ca đích không hợp lệ hoặc đã bắt đầu");
+    selectedShifts.push({ ...target, id: data.targetShiftId });
   }
   const shifts=await clients.shifts({employeeId:data.targetEmployeeId});
   for (const other of shifts) {
-    if (other.status === "đã hủy") continue;
+    if (other.id === data.targetShiftId || other.status === "đã hủy") continue;
     const [start,end]=shiftTimes(other);
     if (shiftDay(other)===shiftDay(source) && other.templateId===source.templateId || start<sourceTime[1] && sourceTime[0]<end) throw error("Nhân viên đích đã có ca này hoặc ca chồng giờ",409,"DUPLICATE_RESOURCE");
   }
+  return selectedShifts;
 }
 // Danh sách tối thiểu để chọn người nhận ca, không mở quyền đọc hồ sơ/lịch sử công.
 async function shiftOptions(query, who) {
@@ -123,10 +176,19 @@ async function shiftOptions(query, who) {
   const employees = (await clients.employees({branchId: owner.branchId}))
     .filter(row => row.branchId === owner.branchId && row.status !== "nghỉ việc" && row.id !== source.employeeId);
   const ids = new Set(employees.map(row => row.id));
-  const shifts = (await clients.shifts({branchId: owner.branchId}))
-    .filter(row => ids.has(row.employeeId) && row.status !== "đã hủy" && shiftTimes(row)[0] > Date.now() && checkedInState(row) === false)
+  const candidates = (await clients.shifts({branchId: owner.branchId}))
+    .filter(row => ids.has(row.employeeId) && row.status !== "đã hủy" && shiftTimes(row)[0] > Date.now() && checkedInState(row) === false);
+  const locks = await all("request", shiftLockWhere([source, ...candidates]));
+  assertShiftsUnlocked(locks, [source]);
+  const shifts = candidates.filter(shift => !locks.some(row => locksShift(row, shift)))
     .map(({id, employeeId, workDate, templateId, scheduledStart, scheduledEnd, status}) => ({id, employeeId, workDate, templateId, scheduledStart, scheduledEnd, status}));
   return {employees: employees.map(({id, name}) => ({id, name})), shifts};
+}
+function pendingSwap(row) {
+  return row.type === "shift_swap" && row.status === "pending";
+}
+async function currentSwapMode(branchId) {
+  return (await clients.attendanceConfig(branchId)).shiftSwapMode;
 }
 async function listRequests(query,who) {
   // Quản lý không có chi nhánh thì không được xem đơn nào (trước đây mọi dòng đều bị loại).
@@ -140,12 +202,80 @@ async function listRequests(query,who) {
   const scope = requestScopeWhere(who);
   if (scope) conditions.push(scope);
   for (const key of ["employeeId","status","type"]) if (query[key]) conditions.push({ [key]: query[key] });
-  return all("request", toWhere(conditions));
+  if (query.shiftId != null) {
+    if (!isUuid(query.shiftId)) return [];
+    conditions.push({
+      status: "pending",
+      type: { in: shiftRequestTypes },
+      OR: [
+        { sourceShiftId: query.shiftId },
+        { targetShiftId: query.shiftId },
+        ...(who.employeeId ? [{ type: "leave", sourceShiftId: null, employeeId: who.employeeId }] : []),
+      ],
+    });
+    return all("request", toWhere(conditions));
+  }
+  const rows = await all("request", toWhere(conditions));
+  const modes = new Map();
+  const shifts = new Map();
+  const getShift = id => {
+    if (!id) return null;
+    if (!shifts.has(id)) shifts.set(id, clients.shift(id).catch(() => null));
+    return shifts.get(id);
+  };
+  return Promise.all(rows.map(async row => {
+    if (row.type !== "shift_swap") return row;
+    const key = row.branchId ?? null;
+    if (pendingSwap(row) && !modes.has(key)) modes.set(key, currentSwapMode(key).catch(() => null));
+    const [source, target, mode] = await Promise.all([
+      getShift(row.sourceShiftId),
+      getShift(row.targetShiftId),
+      pendingSwap(row) ? modes.get(key) : row.shiftSwapMode,
+    ]);
+    return {
+      ...row,
+      shiftSwapMode: mode ?? null,
+      sourceShift: describeRequestShift(source, row.branchId),
+      targetShift: describeRequestShift(target, row.branchId),
+    };
+  }));
+}
+function describeRequestShift(shift, branchId, names = new Map()) {
+  return shift ? {
+    name: names.get(shift.templateId) ?? null,
+    date: shiftDay(shift),
+    start: shift.scheduledStart,
+    end: shift.scheduledEnd,
+    branchId: shift.branchId ?? branchId,
+  } : null;
+}
+async function getRequest(id, who) {
+  const row = await get("request", id);
+  requestRead(row, who);
+  if (row.type !== "shift_swap") return row;
+
+  const [source, target, templates, sender, recipient, mode] = await Promise.allSettled([
+    row.sourceShiftId ? clients.shift(row.sourceShiftId) : null,
+    row.targetShiftId ? clients.shift(row.targetShiftId) : null,
+    clients.shiftTemplates(),
+    clients.employee(row.employeeId),
+    row.targetEmployeeId ? clients.employee(row.targetEmployeeId) : null,
+    pendingSwap(row) ? currentSwapMode(row.branchId) : row.shiftSwapMode,
+  ]);
+  const names = new Map((templates.value || []).map(template => [template.id, template.name]));
+  return {
+    ...row,
+    shiftSwapMode: mode.value ?? null,
+    sourceShift: describeRequestShift(source.value, row.branchId, names),
+    targetShift: describeRequestShift(target.value, row.branchId, names),
+    senderName: sender.value?.name ?? null,
+    recipientName: recipient.value?.name ?? null,
+  };
 }
 async function createRequest(body,who) {
   const data=pick(body,["type","employeeId","targetEmployeeId","branchId","title","content","attachmentUrl","leaveStartDate","leaveEndDate","advanceAmount","sourceShiftId","targetShiftId","requestedCheckIn","requestedCheckOut"]);
   if (!types.includes(data.type)) throw error("Loại đơn không hợp lệ");
-  const specific={leave:["leaveStartDate","leaveEndDate"],advance:["advanceAmount"],shift_swap:["sourceShiftId","targetShiftId","targetEmployeeId"],work_supplement:["sourceShiftId","requestedCheckIn","requestedCheckOut"]};
+  const specific={leave:["leaveStartDate","leaveEndDate","sourceShiftId"],advance:["advanceAmount"],shift_swap:["sourceShiftId","targetShiftId","targetEmployeeId"],work_supplement:["sourceShiftId","requestedCheckIn","requestedCheckOut"]};
   const optional=new Set(Object.values(specific).flat());for(const key of optional)if(data[key]!=null && !specific[data.type].includes(key))throw error(`Trường ${key} không thuộc loại đơn này`);
   data.employeeId=who.role === "staff" ? who.employeeId : data.employeeId || who.employeeId; uuid(data.employeeId,"employeeId");
   const employee=await clients.employee(data.employeeId); branch(who,employee.branchId,true); data.branchId=employee.branchId;
@@ -153,29 +283,109 @@ async function createRequest(body,who) {
   if (data.type === "leave" && (!data.leaveStartDate || !data.leaveEndDate || data.leaveEndDate<data.leaveStartDate)) throw error("Khoảng ngày nghỉ không hợp lệ");
   if (data.type === "advance" && (!/^\d{1,15}$/.test(String(data.advanceAmount)) || BigInt(data.advanceAmount)<=0n)) throw error("Số tiền ứng phải là số nguyên dương tối đa 15 chữ số");
   if (data.type === "work_supplement") { uuid(data.sourceShiftId,"sourceShiftId"); if (!data.requestedCheckIn && !data.requestedCheckOut || data.requestedCheckIn && data.requestedCheckOut && Date.parse(data.requestedCheckOut)<Date.parse(data.requestedCheckIn)) throw error("Giờ đề nghị không hợp lệ"); const shift=await clients.shift(data.sourceShiftId); if (shift.employeeId!==data.employeeId) throw error("Ca không thuộc nhân viên"); }
-  if (data.type === "shift_swap") { await validateSwap(data); data.shiftSwapMode=(await clients.attendanceConfig(data.branchId)).shiftSwapMode; }
-  const row=await add("request",{...data,status:"pending"});
+  let lockedShifts = [];
+  if (data.type === "shift_swap") {
+    lockedShifts = await validateSwap(data);
+    data.shiftSwapMode = await currentSwapMode(data.branchId);
+  } else if (data.type === "leave" && data.sourceShiftId) {
+    const source = await clients.shift(uuid(data.sourceShiftId, "sourceShiftId"));
+    const date = shiftDay(source);
+    if (source.employeeId !== data.employeeId || date !== data.leaveStartDate || date !== data.leaveEndDate) {
+      throw error("Ca nghỉ phải thuộc người gửi và khớp ngày xin nghỉ");
+    }
+    if (source.status === "đã hủy" || shiftTimes(source)[0] <= Date.now() || await resolveCheckedIn(source, "ca xin nghỉ")) {
+      throw error("Chỉ được xin nghỉ ca chưa tới giờ và chưa chấm công");
+    }
+    lockedShifts = [{ ...source, id: data.sourceShiftId }];
+  }
+  const pending = { ...data, status: "pending" };
+  const row = lockedShifts.length ? await addShiftRequest(pending, lockedShifts) : await add("request", pending);
   if (row.targetEmployeeId) await sendNotification({targetEmployeeId:row.targetEmployeeId,branchId:row.branchId,title:row.title,body:row.content,requestId:row.id,requestType:row.type},who,true).catch(e=>console.warn("Không gửi được thông báo đơn:",e.message));
   return row;
 }
+const reviewingRequests = new Set();
 async function reviewRequest(id,approved,body,who,peer=false) {
   const row=await get("request",id); requestRead(row,who);
   if (row.status!=="pending") throw error("Đơn đã được xử lý");
-  if (peer) { if (row.type!=="shift_swap" || row.shiftSwapMode!=="mutual_acceptance" || row.targetEmployeeId!==who.employeeId) throw error("Bạn không có quyền phản hồi đơn này",403,"FORBIDDEN"); }
-  else { manager(who); branch(who,row.branchId,true); if (row.type==="shift_swap" && row.shiftSwapMode==="mutual_acceptance" && who.role!=="admin") throw error("Đơn này do nhân viên đích phản hồi",403,"FORBIDDEN"); }
-  // Đơn đổi ca KHÁC ba loại đơn còn lại: duyệt/chấp nhận là lệnh đổi lịch phân ca thật.
-  // Work phải đổi trước; nếu Work từ chối thì đơn vẫn còn pending và người dùng thấy lỗi.
-  if (approved && row.type==="shift_swap") { await validateSwap(row); await clients.swapShifts({sourceShiftId:row.sourceShiftId,targetShiftId:row.targetShiftId||null,targetEmployeeId:row.targetEmployeeId},who); }
+  if (peer) {
+    if (!pendingSwap(row) || !who.employeeId || row.targetEmployeeId !== who.employeeId) {
+      throw error("Bạn không có quyền phản hồi đơn này", 403, "FORBIDDEN");
+    }
+  } else {
+    manager(who);
+    branch(who, row.branchId, true);
+  }
+  const swapMode = pendingSwap(row) ? await currentSwapMode(row.branchId) : null;
+  if (peer && swapMode !== "mutual_acceptance") {
+    throw error("Đơn này cần được quản lý duyệt", 403, "FORBIDDEN");
+  }
+  if (!peer && swapMode === "mutual_acceptance" && who.role !== "admin") {
+    throw error("Đơn này do nhân viên đích phản hồi", 403, "FORBIDDEN");
+  }
+  const swap = approved && row.type === "shift_swap";
+  if (swap) await validateSwap(row);
+  let leaveShiftId = approved && row.type === "leave" ? row.sourceShiftId : null;
+  if (approved && row.type === "leave" && !leaveShiftId && row.title.startsWith("Xin nghỉ ca:")) {
+    const shifts = await clients.shifts({ employeeId: row.employeeId });
+    const matches = shifts.filter(shift => locksShift(row, shift));
+    if (matches.length !== 1) throw error("Không xác định được ca xin nghỉ", 409, "CONFLICT");
+    leaveShiftId = matches[0].id;
+  }
+  const applySchedule = swap
+    ? () => clients.swapShifts({
+        sourceShiftId: row.sourceShiftId,
+        targetShiftId: row.targetShiftId || null,
+        targetEmployeeId: row.targetEmployeeId,
+      }, who)
+    : leaveShiftId
+      ? () => clients.cancelApprovedLeave({
+          shiftId: leaveShiftId, employeeId: row.employeeId, branchId: row.branchId,
+        }, who)
+      : null;
   const data={status:approved?"approved":"rejected",reviewedBy:uuid(who.userId,"userId"),reviewedByName:who.name,reviewedAt:new Date().toISOString(),reviewNote:body.reviewNote || null};
-  // Ngoài đổi ca, chỉ cập nhật mẫu đơn; tuyệt đối không gọi API ghi chấm công/lương/thanh toán.
-  const db=database.getPrisma();let updated;
-  if(db){const result=await db.request.updateMany({where:{id,status:"pending"},data:dates(data)});if(result.count!==1)throw error("Đơn đã được xử lý",409,"DUPLICATE_RESOURCE");updated=await get("request",id);}
-  else {const live=memory.request.find(item=>item.id===id);if(live.status!=="pending")throw error("Đơn đã được xử lý",409,"DUPLICATE_RESOURCE");Object.assign(live,data);updated={...live};}
+  if (swapMode) data.shiftSwapMode = swapMode;
+  const db = database.getPrisma();
+  const where = { id, status: "pending" };
+  let updated;
+  if (db) {
+    const commit = async store => {
+      const result = await store.request.updateMany({ where, data: dates(data) });
+      if (result.count !== 1) throw error("Đơn đã được xử lý", 409, "CONFLICT");
+      if (applySchedule) await applySchedule();
+      return serialize(await store.request.findUnique({ where: { id } }));
+    };
+    // Giữ khóa dòng trong lúc Work đổi lịch để thao tác hủy không xen vào.
+    updated = applySchedule ? await db.$transaction(commit, { timeout: 10000 }) : await commit(db);
+  } else {
+    const live = memory.request.find(item => item.id === id);
+    if (live?.status !== "pending" || reviewingRequests.has(id)) throw error("Đơn đang hoặc đã được xử lý", 409, "CONFLICT");
+    reviewingRequests.add(id);
+    try {
+      if (applySchedule) await applySchedule();
+      Object.assign(live, data);
+      updated = { ...live };
+    } finally {
+      reviewingRequests.delete(id);
+    }
+  }
   await sendNotification({targetEmployeeId:row.employeeId,branchId:row.branchId,title:"Kết quả đơn đề nghị",body:`${row.title}: ${approved?"Đã chấp thuận":"Đã từ chối"}`,requestId:id,requestType:row.type},who,true).catch(e=>console.warn("Không gửi được kết quả đơn:",e.message));
   return updated;
 }
 async function deleteRequest(id,who) {
-  const row=await get("request",id); requestRead(row,who); manager(who); branch(who,row.branchId,true);
+  const row = await get("request", id);
+  requestRead(row, who);
+  const employeeId = who.employeeId;
+  const isShiftParticipant = employeeId && (
+    (row.type === "shift_swap" && (row.employeeId === employeeId ||
+      (row.targetShiftId && row.targetEmployeeId === employeeId))) ||
+    (row.type === "leave" && row.employeeId === employeeId &&
+      (row.sourceShiftId || row.title.startsWith("Xin nghỉ ca:")))
+  );
+  if (!isShiftParticipant) {
+    manager(who);
+    branch(who, row.branchId, true);
+  }
+  if (reviewingRequests.has(id)) throw error("Đơn đang được xử lý", 409, "CONFLICT");
   if(row.status!=="pending") throw error("Chỉ xóa đơn đang chờ");
   const db=database.getPrisma();
   if(db) {
@@ -228,16 +438,55 @@ async function sendNotification(body,who,system=false) {
   const rows=await createNotifications(items);
   return rows.length===1 ? rows[0] : rows;
 }
-async function listNotifications(who) { if(!who.employeeId) return []; return all("notification",{targetEmployeeId:who.employeeId}); }
-async function readNotification(id,who) { const row=await get("notification",id); if(row.targetEmployeeId!==who.employeeId) throw error("Không được sửa thông báo người khác",403,"FORBIDDEN"); return save("notification",id,{isRead:true}); }
+async function payrollNotification(body, who) {
+  if (!who.internal) throw error("Chỉ dành cho dịch vụ nội bộ", 403, "FORBIDDEN");
+  const title = text(body?.title, "tiêu đề");
+  const message = text(body?.body, "nội dung");
+  const recipients = body.employeeId
+    ? [{ targetEmployeeId: uuid(body.employeeId, "employeeId") }]
+    : (await clients.adminRecipients()).map(targetUserId => ({ targetUserId }));
+  if (!recipients.length) throw error("Không tìm thấy quản trị viên để nhận thông báo", 409, "CONFLICT");
+  const rows = await createNotifications(recipients.map(recipient => ({
+    ...recipient, title, body: message, isRead: false,
+  })));
+  return { count: rows.length };
+}
+function notificationRecipients(who) {
+  const recipients = [];
+  if (who.employeeId) recipients.push({ targetEmployeeId: who.employeeId });
+  if (who.role === "admin" && who.userId) recipients.push({ targetUserId: who.userId });
+  return { OR: recipients };
+}
+async function listNotifications(who) {
+  const where = notificationRecipients(who);
+  if (!where.OR.length) return [];
+  const notifications = await all("notification", where);
+  const requestIds = [...new Set(notifications.map(item => item.requestId).filter(Boolean))];
+  if (!requestIds.length) return notifications;
+  const requests = await all("request", { id: { in: requestIds } });
+  const statuses = new Map(requests.map(request => [request.id, request.status]));
+  return notifications.map(item => {
+    const requestStatus = statuses.get(item.requestId);
+    return requestStatus
+      ? { ...item, metadata: { ...item.metadata, requestStatus } }
+      : item;
+  });
+}
+async function readNotification(id, who) {
+  const row = await get("notification", id);
+  if (!notificationRecipients(who).OR.some(recipient => matchesWhere(row, recipient))) {
+    throw error("Không được sửa thông báo người khác",403,"FORBIDDEN");
+  }
+  return save("notification",id,{isRead:true});
+}
 async function readAllNotifications(who) {
-  if (!who.employeeId) return { count: 0 };
-  const targetEmployeeId = uuid(who.employeeId, "employeeId");
+  const where = { ...notificationRecipients(who), isRead: false };
+  if (!where.OR.length) return { count: 0 };
   const db = database.getPrisma();
-  if (db) return db.notification.updateMany({ where: { targetEmployeeId, isRead: false }, data: { isRead: true } });
+  if (db) return db.notification.updateMany({ where, data: { isRead: true } });
   let count = 0;
   for (const row of memory.notification) {
-    if (row.targetEmployeeId === targetEmployeeId && !row.isRead) { row.isRead = true; count++; }
+    if (matchesWhere(row, where)) { row.isRead = true; count++; }
   }
   return { count };
 }
@@ -276,6 +525,9 @@ async function contentWrite(kind,id,body,who) {
   const data=pick(body,contentFields[kind]); const field=kind==="regulation"?"scopeBranchId":"branchId"; const existing=id ? await get(kind,id) : null;
   if(existing) branch(who,existing[field],true);
   data[field]=scope(who,data[field]===undefined?existing?.[field]:data[field],true);
+  if (kind === "regulation" && !existing && data.regulationCode === undefined) {
+    data.regulationCode = `QD-${randomUUID()}`;
+  }
   const row={...existing,...data};
   const required=kind==="news"?["title","summary","content","publishDate","tag"]:kind==="regulation"?["regulationCode","title","category","summary","content","effectiveDate"]:["ssid","bssid"];
   for(const key of required) text(row[key],key);
@@ -301,4 +553,4 @@ async function soapConfig(who,body) {
   return row?save("soapGatewayConfig",row.id,{...data,status:"unknown",lastPingTime:null,avgResponseTime:null}):add("soapGatewayConfig",{isSingleton:true,status:"unknown",...data});
 }
 async function ping(who) { const row=await soapConfig(who); if(!row) throw error("Chưa cấu hình SOAP"); const start=Date.now(); const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),4000); let status="down"; try{const response=await fetch(row.wsdlUrl,{signal:controller.signal});status=response.ok?"healthy":"degraded";await response.body?.cancel();}catch{}finally{clearTimeout(timer);} return save("soapGatewayConfig",row.id,{status,lastPingTime:new Date().toISOString(),avgResponseTime:`${Date.now()-start}ms`}); }
-module.exports={shiftOptions,listRequests,createRequest,reviewRequest,deleteRequest,getRequest:async(id,who)=>{const row=await get("request",id);requestRead(row,who);return row;},sendNotification,listNotifications,readNotification,readAllNotifications,notificationSettings,reminders,contentList,contentWrite,contentGet,contentDelete,backlog,listBacklog,soapConfig,ping};
+module.exports={shiftOptions,listRequests,createRequest,reviewRequest,deleteRequest,getRequest,sendNotification,payrollNotification,listNotifications,readNotification,readAllNotifications,notificationSettings,reminders,contentList,contentWrite,contentGet,contentDelete,backlog,listBacklog,soapConfig,ping};

@@ -80,6 +80,7 @@ test("department counts only active staff (same as branches) and names/candidate
   const dept = (await request(app).post("/api/departments").set(admin).send({ name: "Shared" })).body.data;
   const other = (await request(app).post("/api/departments").set(admin).send({ name: "Shared" })).body.data;
   const active = (await request(app).post("/api/employees").set(admin).send({ ...body, name: "Outside branch", departmentId: dept.id })).body.data;
+  await request(app).post("/api/employees").set(admin).send({ ...body, email: "local@example.test", departmentId: dept.id, branchId: branch.id }).expect(201);
   const resigned = (await request(app).post("/api/employees").set(admin).send({ ...body, email: "resigned@example.test", departmentId: dept.id, branchId: branch.id, status: "nghỉ việc" })).body.data;
   await request(app).post("/api/employees").set(admin).send({ ...body, email: "other@example.test", departmentId: other.id });
   const manager = { ...admin, "x-user-role": "manager", "x-branch-id": branch.id };
@@ -90,13 +91,18 @@ test("department counts only active staff (same as branches) and names/candidate
   assert.equal(assigned.body.data.staff, 1);
   const list = await request(app).get("/api/departments").set(manager);
   assert.equal(list.body.data.find(row => row.id === dept.id).staff, 1);
-  assert.equal(list.body.data.find(row => row.id === other.id).staff, 1);
+  assert.equal(list.body.data.find(row => row.id === other.id).staff, 0);
   const detail = await request(app).get(`/api/departments/${dept.id}`).set(manager);
   assert.equal(detail.body.data.manager, active.name);
   assert.equal(detail.body.data.staff, 1);
+  const adminDetail = await request(app).get(`/api/departments/${dept.id}`).set(admin);
+  assert.equal(adminDetail.body.data.staff, 2);
+  const unassignedManager = await request(app).get(`/api/departments/${dept.id}`).set({ ...admin, "x-user-role": "manager" });
+  assert.equal(unassignedManager.body.data.staff, 0);
   const candidates = await request(app).get(`/api/departments/${dept.id}/manager-candidates`).set(manager);
   assert.equal(candidates.status, 200);
-  assert.deepEqual(candidates.body.data, [{ id: active.id, name: active.name }]);
+  assert.equal(candidates.body.data.length, 2);
+  assert.ok(candidates.body.data.some(row => row.id === active.id && row.name === active.name));
   assert.equal((await request(app).get(`/api/departments/${dept.id}/manager-candidates`).set({ ...admin, "x-user-role": "staff" })).status, 403);
   assert.equal((await request(app).put(`/api/departments/${dept.id}`).set(manager).send({ managerId: resigned.id })).status, 400);
 });

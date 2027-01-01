@@ -149,7 +149,7 @@ async function listCatalog(kind,query,caller) {
   }
   if (kind === "department") {
     const employees = await rows("employee");
-    result = result.map(row => departmentView(row, employees));
+    result = result.map(row => departmentView(row, employees, caller));
   }
   return result;
 }
@@ -158,7 +158,7 @@ async function getCatalog(kind,id,caller) {
   const row = await find(kind,id);
   if (kind === "branch" && !caller.internal && !["admin", "manager"].includes(caller.role) && row.id !== caller.branchId) throw new ForbiddenError("Không có quyền xem chi nhánh này");
   if (kind === "branch") return branchView(row, await rows("employee", { branchId: row.id }));
-  if (kind === "department") return departmentView(row, await rows("employee", { departmentId: row.id }));
+  if (kind === "department") return departmentView(row, await rows("employee", { departmentId: row.id }), caller);
   if (kind === "position") return positionView(row, await rows("employee", { positionId: row.id }));
   return row;
 }
@@ -166,7 +166,7 @@ async function createCatalog(kind,payload,caller) {
   if (kind === "branch") assertBranchWrite(null, caller); else if (kind === "department") access.assertManager(caller); else access.assertAdmin(caller);
   const data = normalize(kind,payload); await verifyRelations(kind,data);
   const row = await insert(kind,data);
-  return kind === "branch" ? branchView(row, []) : kind === "department" ? departmentView(row, []) : kind === "position" ? positionView(row, []) : row;
+  return kind === "branch" ? branchView(row, []) : kind === "department" ? departmentView(row, [], caller) : kind === "position" ? positionView(row, []) : row;
 }
 async function updateCatalog(kind,id,payload,caller) {
   if (kind === "branch") assertBranchWrite(id, caller); else if (kind === "department") access.assertManager(caller); else access.assertAdmin(caller);
@@ -177,7 +177,7 @@ async function updateCatalog(kind,id,payload,caller) {
     if (employees.some(employee => data.departmentId && employee.departmentId !== data.departmentId)) throw new ValidationError("Vị trí đang được nhân viên ở phòng ban khác sử dụng");
   }
   const row = await save(kind,id,data);
-  if (kind === "department") return departmentView(row, await rows("employee", { departmentId: id }));
+  if (kind === "department") return departmentView(row, await rows("employee", { departmentId: id }), caller);
   return kind === "branch" ? branchView(row, await rows("employee", { branchId: id })) : kind === "position" ? positionView(row, await rows("employee", { positionId: id })) : row;
 }
 async function removeCatalog(kind,id,caller) {
@@ -195,11 +195,13 @@ async function removeCatalog(kind,id,caller) {
   for (const employee of branchEmployees) await syncEmployee({...employee,branchId:null});
   return {ok:true};
 }
-function departmentView(row, employees) {
+function departmentView(row, employees, caller) {
+  const branchScoped = !caller.internal && caller.role === "manager";
   return { ...row, managerId: row.managerId || null,
     manager: employees.find(employee => employee.id === row.managerId)?.name || "",
     // Cùng nghĩa với cột "Nhân sự" của branchView: chỉ đếm hồ sơ đang làm.
-    staff: employees.filter(employee => employee.departmentId === row.id && employee.status === "đang làm").length };
+    staff: employees.filter(employee => employee.departmentId === row.id && employee.status === "đang làm" &&
+      (!branchScoped || (caller.branchId && employee.branchId === caller.branchId))).length };
 }
 async function listDepartmentManagerCandidates(id, caller) {
   access.assertManager(caller);

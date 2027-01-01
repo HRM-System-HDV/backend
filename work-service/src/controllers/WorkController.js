@@ -7,12 +7,13 @@ const execute = (operation, status = 200) => async (req, res, next) => {
 };
 module.exports = {
   listShifts: execute((req, caller) => WorkService.listShifts(req.query, caller)),
-  listShiftSummary: execute((_req, caller) => WorkService.listShiftSummary(caller)),
+  listShiftSummary: execute((req, caller) => WorkService.listShiftSummary(caller, req.query.branchId)),
   getShift: execute((req, caller) => WorkService.getShiftById(req.params.id, caller)),
   createShift: execute((req, caller) => WorkService.createShift(req.body, caller), 201),
   updateShift: execute((req, caller) => WorkService.updateShift(req.params.id, req.body, caller)),
   deleteShift: execute((req, caller) => WorkService.deleteShift(req.params.id, caller)),
   assignShift: execute((req, caller) => WorkService.updateShift(req.params.id, { employeeId: req.body.employeeId }, caller)),
+  cancelApprovedLeave: execute((req, caller) => WorkService.cancelApprovedLeave(req.body, caller)),
   swapShifts: execute((req, caller) => WorkService.swapShiftEmployees(req.body, caller)),
   listTemplates: execute((_req, caller) => WorkService.listTemplates(caller)),
   createTemplate: execute((req, caller) => WorkService.createTemplate(req.body, caller), 201),

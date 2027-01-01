@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const request = require("supertest");
 const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
 const app = require("../../src/app");
 const service = require("../../src/services/AuthService");
 const { signAccessToken } = require("../../src/utils/jwt");
@@ -73,4 +74,24 @@ test("admin Web cookies and management; internal sync protected", async () => {
   const listed = await request(app).get("/api/auth/users").auth(adminToken, { type: "bearer" });
   assert.equal(listed.status, 200);
   assert.equal(listed.body.data[0].passwordHash, undefined);
+});
+
+test("web logout clears both cookies and revokes refresh after access expiry", async () => {
+  const user = await setup();
+  await service.updateUserUseCase(user.id, { systemRole: "manager" }, admin);
+  const login = await request(app).post("/api/auth/login").send({
+    email: user.email,
+    password: user.password,
+    clientPlatform: "web",
+  });
+  assert.equal(login.status, 200);
+  const refreshCookie = login.headers["set-cookie"].find(cookie => !cookie.startsWith("hrm-session=")).split(";")[0];
+  const expiredToken = jwt.sign({ userId: user.id }, config.jwtSecret, { expiresIn: -1 });
+  const logout = await request(app).post("/api/auth/logout").set("Cookie", `hrm-session=${expiredToken}; ${refreshCookie}`);
+  assert.equal(logout.status, 200);
+  for (const name of ["hrm-session", refreshCookie.split("=")[0]]) {
+    assert.ok(logout.headers["set-cookie"].some(cookie => cookie.startsWith(`${name}=;`)));
+  }
+  assert.equal((await request(app).post("/api/auth/refresh").set("Cookie", refreshCookie)).status, 401);
+  assert.equal((await request(app).post("/api/auth/logout")).status, 200);
 });

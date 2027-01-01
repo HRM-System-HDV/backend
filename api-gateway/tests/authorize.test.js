@@ -48,7 +48,7 @@ const cases = [
   ["PUT", "/api/attendance/s1", "manager", true],
   ["POST", "/api/attendance/double", "staff", true],
   ["POST", "/api/payroll/payslips/p1/confirm", "staff", true],
-  ["POST", "/api/payroll/payslips/p1/confirm", "manager", true],
+  ["POST", "/api/payroll/payslips/p1/confirm", "manager", false],
   ["GET", "/api/auth/users", "manager", false],
   ["PUT", "/api/auth/users/u1", "manager", false],
   ["PUT", "/api/auth/users/u1", "admin", true],
@@ -101,7 +101,7 @@ const cases = [
   ["PUT", "/api/requests/r1/reject", "staff", false],
   ["PUT", "/api/requests/r1/reject", "admin", true],
   ["POST", "/api/requests", "staff", true],
-  ["DELETE", "/api/requests/r1", "staff", false],
+  ["DELETE", "/api/requests/r1", "staff", true],
 
   // Nhân viên được cập nhật tác vụ của mình, không tạo/xóa tác vụ.
   ["POST", "/api/tasks", "staff", false],

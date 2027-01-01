@@ -89,11 +89,11 @@ async function me(req, res, next) {
 
 async function logout(req, res, next) {
   try {
-    await logoutUseCase(req.user.userId, {
+    await logoutUseCase(req.user?.userId, {
       // Web không giữ refresh token trong JS nên phải lấy từ cookie, nếu không
       // đăng xuất chỉ xoá cookie mà refresh token 7 ngày vẫn còn hiệu lực.
       refreshToken: req.body?.refreshToken || req.cookies?.[REFRESH_COOKIE_NAME],
-      deviceSessionId: req.user.deviceSessionId,
+      deviceSessionId: req.user?.deviceSessionId,
     });
     res.clearCookie(COOKIE_NAME, { path: "/" });
     res.clearCookie(REFRESH_COOKIE_NAME, { path: "/" });

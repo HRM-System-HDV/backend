@@ -36,12 +36,12 @@ const rules = [
   { methods: ["PUT", "PATCH", "DELETE"], path: /^\/api\/attendance\/[^/]+$/, roles: MANAGERS },
   { methods: ["POST"], path: /^\/api\/shifts$/, roles: MANAGERS },
   // Hoán đổi ca khi duyệt đơn là lệnh nội bộ integration -> work; client không bao giờ gọi trực tiếp.
-  { methods: ["POST"], path: /^\/api\/shifts\/swap$/, roles: [] },
+  { methods: ["POST"], path: /^\/api\/shifts\/(swap|approved-leave)$/, roles: [] },
   { methods: ["POST"], path: /^\/api\/shifts\/[^/]+\/assign$/, roles: MANAGERS },
   { methods: ["PUT", "DELETE"], path: /^\/api\/shifts\/[^/]+$/, roles: MANAGERS },
   // Chỉ quản lý duyệt đơn; nhân viên chấp nhận nhờ làm thay/đổi ca là luồng khác.
   { methods: ["PUT"], path: /^\/api\/requests\/[^/]+\/(approve|reject)$/, roles: MANAGERS },
-  { methods: ["DELETE"], path: /^\/api\/requests\/[^/]+$/, roles: MANAGERS },
+  { methods: ["DELETE"], path: /^\/api\/requests\/[^/]+$/, roles: ALL },
   { methods: ["POST", "DELETE"], path: /^\/api\/tasks(\/|$)/, roles: MANAGERS },
   // Tin tức/nội quy là nghiệp vụ vận hành chi nhánh nên manager vẫn ghi được;
   // cấu hình Wi-Fi và cấu hình SOAP là tính năng hệ thống, chỉ admin.
@@ -54,8 +54,9 @@ const rules = [
   // công ty. publicPaths chỉ whitelist GET (WSDL) nên WRITE tới đây luôn có
   // req.user và luật ["admin"] có tác dụng.
   { methods: WRITE, path: /^\/soap(\/|$)/, roles: ["admin"] },
-  // Xác nhận không chi tiền; service kiểm tra nhân viên sở hữu/manager đúng chi nhánh.
-  { methods: ["POST"], path: /^\/api\/payroll\/payslips\/[^/]+\/confirm$/, roles: ALL },
+  // Nhân viên tự xác nhận phiếu của mình. Manager chỉ xem phiếu theo chi nhánh.
+  { methods: ["POST"], path: /^\/api\/payroll\/payslips\/[^/]+\/confirm$/, roles: ["admin", "staff"] },
+  { methods: ["POST"], path: /^\/api\/payroll\/payslips\/[^/]+\/complaints$/, roles: ALL },
   // Chi lương là thao tác ngân hàng, manager bị chặn theo mô hình 3 vai trò.
   { methods: WRITE, path: /^\/api\/payroll(\/|$)/, roles: ["admin"] },
   // Số tài khoản và các đợt chi lương là dữ liệu quản trị hệ thống.

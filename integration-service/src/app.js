@@ -48,6 +48,7 @@ app.get("/api/requests/shift-options",h((req,who)=>s.shiftOptions(req.query,who)
 app.get("/api/requests/:id",h((req,who)=>s.getRequest(req.params.id,who)));
 for(const [action,approved,peer] of [["approve",true,false],["reject",false,false],["accept",true,true],["decline",false,true]]) app.put(`/api/requests/:id/${action}`,h((req,who)=>s.reviewRequest(req.params.id,approved,req.body || {},who,peer)));
 app.delete("/api/requests/:id",h((req,who)=>s.deleteRequest(req.params.id,who)));
+app.post("/internal/payroll-notifications", h((req, who) => s.payrollNotification(req.body, who)));
 app.get("/api/notifications/settings",h((_req,who)=>s.notificationSettings(who)));
 app.put("/api/notifications/settings",h((req,who)=>s.notificationSettings(who,req.body)));
 app.get("/api/notifications",h(async(_req,who)=>{await s.reminders(who);return s.listNotifications(who);}));

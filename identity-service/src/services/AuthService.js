@@ -180,11 +180,14 @@ async function revokeDeviceUseCase(userId, deviceId) {
 }
 async function logoutUseCase(userId, { refreshToken, deviceSessionId } = {}) {
   const prisma = database.getPrisma();
-  if (refreshToken) {
+  if (typeof refreshToken === "string" && refreshToken) {
     const record = prisma ? await prisma.refreshToken.findUnique({ where: { token: refreshToken } }) : tokens.get(refreshToken);
-    if (record?.userId === userId) deviceSessionId = record.deviceSessionId;
+    if (record && (record.userId === userId || (!userId && !record.revoked && record.expiresAt > new Date()))) {
+      userId = record.userId;
+      deviceSessionId = record.deviceSessionId;
+    }
   }
-  if (deviceSessionId) await revokeSessions(userId, deviceSessionId);
+  if (userId && deviceSessionId) await revokeSessions(userId, deviceSessionId);
   return { ok: true };
 }
 async function syncEmployeeUseCase({ employee, action = "upsert" }) {
