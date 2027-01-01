@@ -37,6 +37,7 @@ const rules = [
   { methods: ["POST"], path: /^\/api\/shifts$/, roles: MANAGERS },
   // Hoán đổi ca khi duyệt đơn là lệnh nội bộ integration -> work; client không bao giờ gọi trực tiếp.
   { methods: ["POST"], path: /^\/api\/shifts\/(swap|approved-leave)$/, roles: [] },
+  { methods: ["GET"], path: /^\/api\/shifts\/swap\//, roles: [] },
   { methods: ["POST"], path: /^\/api\/shifts\/[^/]+\/assign$/, roles: MANAGERS },
   { methods: ["PUT", "DELETE"], path: /^\/api\/shifts\/[^/]+$/, roles: MANAGERS },
   // Chỉ quản lý duyệt đơn; nhân viên chấp nhận nhờ làm thay/đổi ca là luồng khác.

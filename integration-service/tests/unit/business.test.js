@@ -19,7 +19,7 @@ clients.shifts=async()=>[];
 clients.shiftTemplates=async()=>[];
 // Mặc định giả lập work-service đổi lịch thành công; test nào cần thì ghi lời gọi lại.
 const swapCalls=[];
-clients.swapShifts=async(body)=>{swapCalls.push(body);return{source:null,target:null};};
+clients.swapShifts=async(body)=>{swapCalls.push(body);return{...body,source:null,target:null};};
 test("bản tin chi nhánh/toàn thể và quyền manager",async()=>{
   await s.contentWrite("news",null,{title:"Toàn thể",summary:"Tóm tắt",content:"Nội dung",publishDate:"2026-11-12",tag:"tin",branchId:null},admin);
   const row=await s.contentWrite("news",null,{title:"Chi nhánh",summary:"Tóm tắt",content:"Nội dung",publishDate:"2026-11-12",tag:"tin",branchId:branchA},manager);
@@ -78,7 +78,12 @@ test("đổi ca trùng lịch bị từ chối và chỉ nhân viên đích ch�
   assert.equal((await s.listNotifications(recipient)).find(item => item.requestId === row.id).metadata.requestStatus, "approved");
   assert.equal(result.status,"approved");
   assert.equal(swapCalls.length,before+1,"chấp nhận đơn đổi ca phải đổi lịch thật ở work-service");
-  assert.deepEqual(swapCalls[before],{sourceShiftId:source.id,targetShiftId:null,targetEmployeeId:target.id});
+  const command = swapCalls[before];
+  assert.ok(command.attemptId);
+  assert.deepEqual(command, {
+    attemptId: command.attemptId, requestId: row.id, branchId: branchA,
+    sourceEmployeeId: employeeA.id, sourceShiftId: source.id, targetShiftId: null, targetEmployeeId: target.id,
+  });
 });
 test("đơn đổi ca đang chờ dùng cấu hình chi nhánh mới khi xem và phản hồi", async () => {
   const owner = { ...employeeA, name: "Đỗ Hoàng Nam" };
@@ -146,7 +151,7 @@ test("Wi-Fi nội bộ lọc chi nhánh, chỉ admin được ghi",async()=>{
 });
 test("SOAP 0đ đi tới tầng Payroll, số âm vẫn bị từ chối (Q-E-04)",()=>{
   const id=randomUUID();
-  const xml=`<Envelope><Body><PayoutRequest><idempotencyKey>k</idempotencyKey><debitAccount>123</debitAccount><totalAmount>0</totalAmount><payslipId>${id}</payslipId></PayoutRequest></Body></Envelope>`;
+  const xml=`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><tns:PayoutRequest xmlns:tns="http://hrm.company.com/payroll"><idempotencyKey>k</idempotencyKey><debitAccount>123</debitAccount><content>Chi lương</content><totalAmount>0</totalAmount><beneficiaryCount>1</beneficiaryCount><payslipId>${id}</payslipId></tns:PayoutRequest></soap:Body></soap:Envelope>`;
   // PHIẾU 0đ là nghiệp vụ hợp lệ (REST/payroll đã cho chi để đóng phiếu, Q-D-02):
   // parse KHÔNG được tự chặn, lỗi phải để Payroll quyết định.
   const zero=soap.parsePayoutRequest(xml);
@@ -155,10 +160,10 @@ test("SOAP 0đ đi tới tầng Payroll, số âm vẫn bị từ chối (Q-E-04
   // Số âm vẫn phải chặn ngay ở SOAP vì tài khoản ngân hàng không thể trừ âm.
   const negative=soap.parsePayoutRequest(xml.replace("<totalAmount>0</totalAmount>","<totalAmount>-1000</totalAmount>"));
   assert.ok(negative.error);assert.match(negative.error,/Tổng tiền chi không được âm/);
-  assert.equal(soap.parsePayoutRequest(xml.replace("<totalAmount>0</totalAmount>","<totalAmount>abc</totalAmount>")).error,"Tổng tiền chi không được âm");
+  assert.equal(soap.parsePayoutRequest(xml.replace("<totalAmount>0</totalAmount>","<totalAmount>abc</totalAmount>")).error,"Tổng tiền chi phải là số nguyên VNĐ tối đa 15 chữ số");
   // Hành vi cũ phải giữ nguyên: request không có PayoutRequest -> fault, không phải data.
-  const missing=soap.parsePayoutRequest("<Envelope><Body></Body></Envelope>");
-  assert.ok(missing.error);assert.match(missing.error,/thiếu PayoutRequest/);
+  const missing=soap.parsePayoutRequest('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body></soap:Body></soap:Envelope>');
+  assert.ok(missing.error);assert.match(missing.error,/PayoutRequest/);
   assert.match(soap.buildSoapFault(missing.error),/<faultcode>soap:Client<\/faultcode>/);
 });
 test("Prisma viết đúng UUID, kiểu ngày, không còn slug/updatedAt/width",async()=>{
@@ -167,7 +172,7 @@ test("Prisma viết đúng UUID, kiểu ngày, không còn slug/updatedAt/width"
   try {await s.contentWrite("news",null,{title:"Tin",summary:"Tóm tắt",content:"Nội dung",publishDate:"2026-11-12",tag:"tin",branchId:null},admin);assert.ok(created.publishDate instanceof Date);assert.equal(created.authorId,admin.userId);assert.equal(created.branchSlug,undefined);assert.equal(created.updatedAt,undefined);} finally {db.getPrisma=original;}
 });
 test("SOAP cần phiếu đã xác nhận, giữ số tiền dạng chuỗi và chặn DTD",()=>{
-  const id=randomUUID();const xml=`<Envelope><Body><PayoutRequest><idempotencyKey>k</idempotencyKey><debitAccount>123</debitAccount><totalAmount>150000</totalAmount><payslipId>${id}</payslipId></PayoutRequest></Body></Envelope>`;
+  const id=randomUUID();const xml=`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><tns:PayoutRequest xmlns:tns="http://hrm.company.com/payroll"><idempotencyKey>k</idempotencyKey><debitAccount>123</debitAccount><content>Chi lương</content><totalAmount>150000</totalAmount><beneficiaryCount>1</beneficiaryCount><payslipId>${id}</payslipId></tns:PayoutRequest></soap:Body></soap:Envelope>`;
   const parsed=soap.parsePayoutRequest(xml);assert.deepEqual(parsed.data.payslipIds,[id]);assert.equal(parsed.data.totalAmount,"150000");
   assert.ok(soap.parsePayoutRequest(xml.replace(`<payslipId>${id}</payslipId>`,"")).error);
   assert.ok(soap.parsePayoutRequest(`<!DOCTYPE test>${xml}`).error);
@@ -195,7 +200,7 @@ test("request deletion is pending-only and uses an atomic status condition", asy
   db.getPrisma=()=>({request:{findUnique:async()=>({id,status:"pending",branchId:branchA,employeeId:employeeA.id}),deleteMany:async(args)=>{where=args.where;return{count:0};}}});
   try {
     await assert.rejects(s.deleteRequest(id,manager),{status:409});
-    assert.deepEqual(where,{id,status:"pending"});
+    assert.deepEqual(where,{id,status:"pending",swapIntent:null});
   } finally {db.getPrisma=previous;}
 });
 

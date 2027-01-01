@@ -15,6 +15,12 @@ router.post("/logout", (req, res, next) => {
   sessionMiddleware(req, res, () => AuthController.logout(req, res, next));
 });
 router.post("/forgot-password", AuthController.forgotPassword);
+router.post("/complete-password-reset", async (req, res, next) => {
+  try {
+    const data = await require("../services/AuthService").completePasswordReset(req.body);
+    res.json({ data, message: "Đã đặt lại mật khẩu" });
+  } catch (error) { next(error); }
+});
 
 // Chỉ service nội bộ gọi thẳng, không qua gateway.
 router.post("/sync-employee", internalOnly, AuthController.syncEmployee);

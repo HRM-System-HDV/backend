@@ -125,7 +125,7 @@ async function forgotPassword(req, res, next) {
     const result = await forgotPasswordUseCase(req.body);
     return res.status(200).json({
       data: result,
-      message: "Vui lòng liên hệ quản trị viên để được cấp lại mật khẩu",
+      message: result.message,
     });
   } catch (e) {
     return next(e);

@@ -27,7 +27,7 @@ datasource db {
 // - advance: bắt buộc advanceAmount > 0.
 // - shift_swap: bắt buộc sourceShiftId và targetEmployeeId; targetShiftId có thể
 //   để trống nếu nhờ làm thay. Service kiểm tra quyền sở hữu và tính hợp lệ của ca.
-//   Chụp shiftSwapMode khi tạo đơn để đổi cấu hình không đổi đơn đang chờ.
+//   Chốt chế độ xử lý tại thời điểm bắt đầu phê duyệt.
 //   manager_approval: quản lý duyệt; mutual_acceptance: người được nhờ đồng ý/từ chối.
 //   Người tạo đơn đã thể hiện sự đồng ý khi gửi; không giới hạn số lần đổi ca.
 // - work_supplement: bắt buộc sourceShiftId và ít nhất một giờ đề nghị;
@@ -66,6 +66,7 @@ model Request {
   targetShiftId     String?        @db.Uuid // shifts.id của work-service
   // Chỉ dùng cho shift_swap; các loại đơn khác để null.
   shiftSwapMode     ShiftSwapMode?
+  swapIntent        String?        // Quyết định chờ Work xác nhận, chỉ dùng nội bộ.
   createdAt         DateTime       @default(now())
 
   notifications Notification[]

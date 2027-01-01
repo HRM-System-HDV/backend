@@ -73,6 +73,18 @@ test("exact hourly duration, duplicate/incomplete/cancelled ca excluded", () => 
   const result = service.calculateSalary(employee, rows);
   assert.equal(result.baseSalary, "500"); assert.equal(result.workedHours, "0.02"); assert.equal(result.totalPenalty, "0");
 });
+for (const [type, salary] of [["monthly", "9100000"], ["hourly", "40000"]]) {
+  test(`${type}: zero-length shifts contribute neither pay nor penalties, including historical rows`, () => {
+    const { employee, rows } = fixture(type, salary);
+    const zero = { ...rows[0], checkOut: rows[0].checkIn, penaltyAmount: "70000" };
+    const result = service.calculateSalary(employee, [zero]);
+    assert.equal(result.workedShifts, 0);
+    assert.equal(result.totalPenalty, "0");
+    assert.equal(result.baseSalary, "0");
+    assert.equal(result.netSalary, "0");
+    assert.deepEqual(service.calculateSalary(employee, [zero, ...rows]), service.calculateSalary(employee, rows));
+  });
+}
 test("monthly salary uses configured workdays and sums penalties only complete ca", () => {
   const { employee, rows } = fixture("monthly", "7800000");
   assert.equal(service.calculateSalary(employee, rows).baseSalary, "300000");

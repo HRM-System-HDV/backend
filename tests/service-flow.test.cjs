@@ -1,6 +1,6 @@
 "use strict";
 
-// Black-box HTTP: sáu tiến trình độc lập, chỉ memory test; không migration hoặc DB thật.
+// Mặc định chạy trong bộ nhớ. Chế độ PostgreSQL chỉ ghi vào DB thử mới tạo.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
@@ -10,6 +10,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
+const { createTestDatabases, dropTestDatabases } = require("./support/test-databases.cjs");
+const databases = new Map();
 const names = ["api-gateway", "identity-service", "organization-service", "work-service", "payroll-service", "integration-service"];
 const processes = [];
 const ports = {};
@@ -43,6 +45,9 @@ async function call(method, route, body, bearer = admin, expected = 200) {
 }
 
 before(async () => {
+  if (process.env.HRM_FLOW_POSTGRES_URL) {
+    await createTestDatabases(names.slice(1), databases, process.env.HRM_FLOW_POSTGRES_URL);
+  }
   tempStorage = fs.mkdtempSync(path.join(os.tmpdir(), "hrm-http-flow-"));
   for (const name of names) {
     let port;
@@ -53,7 +58,9 @@ before(async () => {
     const child = spawn(process.execPath, ["server.js"], {
       cwd: path.join(root, name),
       env: {
-        ...process.env, NODE_ENV: "test", DATABASE_URL: "", PORT: String(ports[name]), SERVICE_NAME: name,
+        ...process.env, NODE_ENV: databases.size ? "development" : "test",
+        DATABASE_URL: databases.get(name) || "", PORT: String(ports[name]), SERVICE_NAME: name,
+        ALLOW_MEMORY_FALLBACK: "false", HRM_FLOW_POSTGRES_URL: "",
         JWT_SECRET: jwtSecret, INTERNAL_API_TOKEN: internalToken,
         IDENTITY_URL: url("identity-service"), ORGANIZATION_URL: url("organization-service"),
         ORGANIZATION_SERVICE_URL: url("organization-service"), WORK_URL: url("work-service"),
@@ -85,6 +92,9 @@ after(async () => {
     child.once("exit", resolve);
     child.kill();
   })));
+  if (databases.size) {
+    await dropTestDatabases(databases, process.env.HRM_FLOW_POSTGRES_URL);
+  }
   if (tempStorage) {
     const resolved = path.resolve(tempStorage);
     const allowed = path.resolve(os.tmpdir()) + path.sep;
@@ -167,16 +177,48 @@ test("HTTP liên service: hồ sơ, ca, công việc, tích lũy, xác nhận v�
   const secondSlip = await call("POST", "/api/payroll/payslips/generate", { employeeId: second.id, month: "2026-01" }, admin, 201);
   await call("POST", `/api/payroll/payslips/${secondSlip.id}/confirm`, {}, secondToken);
   const soapKey = randomUUID();
-  const xml = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><PayoutRequest><idempotencyKey>${soapKey}</idempotencyKey><debitAccount>123456</debitAccount><content>SOAP test</content><totalAmount>150000</totalAmount><beneficiaryCount>1</beneficiaryCount><payslipId>${secondSlip.id}</payslipId></PayoutRequest></soap:Body></soap:Envelope>`;
+  const xml = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><tns:PayoutRequest xmlns:tns="http://hrm.company.com/payroll"><idempotencyKey>${soapKey}</idempotencyKey><debitAccount>123456</debitAccount><content>SOAP test</content><totalAmount>150000</totalAmount><beneficiaryCount>1</beneficiaryCount><payslipId>${secondSlip.id}</payslipId></tns:PayoutRequest></soap:Body></soap:Envelope>`;
+  let soapTransactionId;
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(`${url("api-gateway")}/soap/payroll`, { method: "POST", headers: { Authorization: `Bearer ${admin}`, "Content-Type": "text/xml" }, body: xml, signal: AbortSignal.timeout(10000) });
     const body = await res.text();
     assert.equal(res.status, 200, body);
     assert.match(res.headers.get("content-type"), /xml/);
-    assert.match(body, /PayoutResponse/);
+    assert.match(body, /<tns:PayoutResponse xmlns:tns="http:\/\/hrm\.company\.com\/payroll">/);
+    const id = body.match(/<transactionId>([^<]+)<\/transactionId>/)?.[1];
+    assert.ok(id);
+    if (attempt === 0) soapTransactionId = id;
+    else assert.equal(id, soapTransactionId);
     assert.doesNotMatch(body, /Fault/);
   }
   assert.equal(String((await call("GET", "/api/payroll/bank-accounts")).find(row => row.id === bank.id).balance), "650000");
+
+  // Mất phản hồi SOAP, gửi lại cùng lệnh qua REST vẫn nhận giao dịch cũ.
+  const replay = await call("POST", "/api/payroll/payouts", {
+    payslipIds: [secondSlip.id], debitAccountId: bank.id, idempotencyKey: soapKey,
+    content: "SOAP test", totalAmount: "150000", beneficiaryCount: 1,
+  }, admin, 200);
+  assert.equal(replay.id, soapTransactionId);
+  assert.equal(replay.deduped, true);
+  assert.equal(String((await call("GET", "/api/payroll/bank-accounts")).find(row => row.id === bank.id).balance), "650000");
+
+  // UC03-T29: giờ vào trùng giờ ra của một nhân viên lương tháng.
+  const monthly = await call("POST", "/api/employees", {
+    name: "Đối soát", email: "review@example.test", branchId: branch.id,
+    salaryType: "monthly", salary: "9100000", standardWorkDays: 26,
+  }, admin, 201);
+  const zeroShift = await call("POST", "/api/shifts", {
+    employeeId: monthly.id, branchId: branch.id, workDate: "2026-06-10", templateId: template.id,
+  }, admin, 201);
+  const instant = "2026-06-10T09:00:00+07:00";
+  const zero = await call("PUT", `/api/attendance/${zeroShift.id}`, { checkIn: instant, checkOut: instant });
+  assert.equal(zero.status, "needs_review");
+  const zeroSlip = await call("POST", "/api/payroll/payslips/generate", {
+    employeeId: monthly.id, month: "06-2026",
+  }, admin, 201);
+  assert.equal(zeroSlip.workedShifts, 0);
+  assert.equal(String(zeroSlip.totalPenalty), "0");
+  assert.equal(String(zeroSlip.netSalary), "0");
 
   await call("POST", "/api/news", { title: "Branch only", summary: "Summary", content: "Content", publishDate: workDate, tag: "test", branchId: branch.id }, admin, 201);
   assert.equal((await call("GET", "/api/news", undefined, outsiderToken)).length, 0);

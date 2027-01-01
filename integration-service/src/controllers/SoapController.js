@@ -2,7 +2,7 @@
 
 const SoapService = require("../services/SoapService");
 const clients = require("../clients/ServiceClient");
-const {actor,admin} = require("../utils/access");
+const { actor, admin } = require("../utils/access");
 const config = require("../config");
 
 function sendWsdl(_req, res) {
@@ -10,11 +10,11 @@ function sendWsdl(_req, res) {
   res.status(200).set("Content-Type", "text/xml; charset=utf-8").send(wsdl);
 }
 
-function sendFault(res, message, httpStatus) {
+function sendFault(res, message, httpStatus = 500) {
   return res
-    .status(httpStatus || 500)
+    .status(httpStatus)
     .set("Content-Type", "text/xml; charset=utf-8")
-    .send(SoapService.buildSoapFault(message));
+    .send(SoapService.buildSoapFault(message, httpStatus));
 }
 
 async function handlePayout(req, res) {
@@ -26,14 +26,15 @@ async function handlePayout(req, res) {
   if (parsed.error) {
     return sendFault(res, parsed.error, 400);
   }
-  let result;
+  let payout;
   try {
-    const who=actor(req);admin(who);
-    result = await clients.payout(parsed.data,who);
+    const who = actor(req);
+    admin(who);
+    payout = await clients.payout(parsed.data, who);
   } catch (e) {
-    return sendFault(res,e.message,e.status || 502);
+    return sendFault(res, e.message, e.status || 502);
   }
-  const payout = result;
+  if (!payout?.id || !payout.bankReference) return sendFault(res, "Phản hồi từ Payroll thiếu mã giao dịch hoặc mã đối soát", 502);
   return res
     .status(200)
     .set("Content-Type", "text/xml; charset=utf-8")
@@ -46,4 +47,4 @@ async function handlePayout(req, res) {
     );
 }
 
-module.exports = { sendWsdl, handlePayout };
+module.exports = { sendWsdl, handlePayout, sendFault };

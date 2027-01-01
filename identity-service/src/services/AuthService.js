@@ -1,4 +1,6 @@
 "use strict";
+const jwt = require("jsonwebtoken");
+const resetMail = require("./PasswordResetMail");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const database = require("../config/database");
@@ -122,9 +124,46 @@ async function changePasswordUseCase({ userId, currentPassword, newPassword }) {
   await revokeSessions(userId);
   return { ok: true, allSessionsRevoked: true };
 }
+function resetSigningKey() {
+  return crypto.createHmac("sha256", process.env.JWT_SECRET).update("hrm-password-reset-v1").digest();
+}
 async function forgotPasswordUseCase({ email }) {
   if (!normalizeEmail(email).includes("@")) throw new ValidationError("Email không hợp lệ");
-  return { ok: true, contactAdmin: true, message: "Vui lòng liên hệ quản trị viên để được cấp lại mật khẩu" };
+  const row = await findUser({ email: normalizeEmail(email) });
+  if (row && process.env.RESET_EMAIL_PASSWORD && process.env.JWT_SECRET) {
+    const binding = crypto.createHash("sha256").update(row.passwordHash).digest("hex");
+    const token = jwt.sign({ sub: row.id, binding }, resetSigningKey(), {
+      audience: "hrm-password-reset", expiresIn: "15m", algorithm: "HS256",
+    });
+    void resetMail.sendResetLink(row.email, token).catch(() => console.warn("Không gửi được thư đặt lại mật khẩu"));
+  }
+  return { ok: true, message: "Nếu email đã đăng ký, hãy kiểm tra hộp thư để đặt lại mật khẩu." };
+}
+async function completePasswordReset({ token, newPassword } = {}) {
+  if (typeof newPassword !== "string" || newPassword.length < 6 || Buffer.byteLength(newPassword) > 72) {
+    throw new ValidationError("Mật khẩu mới phải có ít nhất 6 ký tự và tối đa 72 byte");
+  }
+  const invalid = () => new ValidationError("Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn");
+  let payload;
+  try {
+    if (!process.env.JWT_SECRET) throw invalid();
+    payload = jwt.verify(token, resetSigningKey(), { audience: "hrm-password-reset", algorithms: ["HS256"] });
+  } catch { throw invalid(); }
+  if (!isUuid(payload.sub)) throw invalid();
+  const row = await findUser({ id: payload.sub });
+  const previous = row?.passwordHash;
+  if (!previous || crypto.createHash("sha256").update(previous).digest("hex") !== payload.binding) throw invalid();
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  const prisma = database.getPrisma();
+  if (prisma) {
+    const result = await prisma.user.updateMany({ where: { id: row.id, passwordHash: previous }, data: { passwordHash } });
+    if (result.count !== 1) throw invalid();
+  } else {
+    if (row.passwordHash !== previous) throw invalid();
+    row.passwordHash = passwordHash;
+  }
+  await revokeSessions(row.id);
+  return { ok: true };
 }
 function requireAdmin(actor) {
   if ((actor?.systemRole || actor?.role) !== "admin") throw new ForbiddenError("Chỉ quản trị viên được quản lý tài khoản");
@@ -243,4 +282,4 @@ async function updateUserUseCase(id, body, actor) {
   await revokeSessions(id);
   return toSafeUser(row);
 }
-module.exports = { getEmployeeRolesUseCase, ALLOWED_ROLES, toSafeUser, clientPlatform, loginUseCase, getMeUseCase, changePasswordUseCase, forgotPasswordUseCase, resetPasswordByAdminUseCase, refreshTokenUseCase, getDevicesUseCase, revokeDeviceUseCase, logoutUseCase, syncEmployeeUseCase, listUsersUseCase, updateUserUseCase };
+module.exports = { completePasswordReset, getEmployeeRolesUseCase, ALLOWED_ROLES, toSafeUser, clientPlatform, loginUseCase, getMeUseCase, changePasswordUseCase, forgotPasswordUseCase, resetPasswordByAdminUseCase, refreshTokenUseCase, getDevicesUseCase, revokeDeviceUseCase, logoutUseCase, syncEmployeeUseCase, listUsersUseCase, updateUserUseCase };

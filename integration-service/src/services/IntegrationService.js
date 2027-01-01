@@ -185,7 +185,11 @@ async function shiftOptions(query, who) {
   return {employees: employees.map(({id, name}) => ({id, name})), shifts};
 }
 function pendingSwap(row) {
-  return row.type === "shift_swap" && row.status === "pending";
+  return row.type === "shift_swap" && row.status === "pending" && !row.swapIntent;
+}
+function publicRequest(row) {
+  const { swapIntent, ...view } = row;
+  return swapIntent ? { ...view, swapProcessing: true } : view;
 }
 async function currentSwapMode(branchId) {
   return (await clients.attendanceConfig(branchId)).shiftSwapMode;
@@ -213,7 +217,7 @@ async function listRequests(query,who) {
         ...(who.employeeId ? [{ type: "leave", sourceShiftId: null, employeeId: who.employeeId }] : []),
       ],
     });
-    return all("request", toWhere(conditions));
+    return (await all("request", toWhere(conditions))).map(publicRequest);
   }
   const rows = await all("request", toWhere(conditions));
   const modes = new Map();
@@ -224,7 +228,7 @@ async function listRequests(query,who) {
     return shifts.get(id);
   };
   return Promise.all(rows.map(async row => {
-    if (row.type !== "shift_swap") return row;
+    if (row.type !== "shift_swap") return publicRequest(row);
     const key = row.branchId ?? null;
     if (pendingSwap(row) && !modes.has(key)) modes.set(key, currentSwapMode(key).catch(() => null));
     const [source, target, mode] = await Promise.all([
@@ -233,7 +237,7 @@ async function listRequests(query,who) {
       pendingSwap(row) ? modes.get(key) : row.shiftSwapMode,
     ]);
     return {
-      ...row,
+      ...publicRequest(row),
       shiftSwapMode: mode ?? null,
       sourceShift: describeRequestShift(source, row.branchId),
       targetShift: describeRequestShift(target, row.branchId),
@@ -252,7 +256,7 @@ function describeRequestShift(shift, branchId, names = new Map()) {
 async function getRequest(id, who) {
   const row = await get("request", id);
   requestRead(row, who);
-  if (row.type !== "shift_swap") return row;
+  if (row.type !== "shift_swap") return publicRequest(row);
 
   const [source, target, templates, sender, recipient, mode] = await Promise.allSettled([
     row.sourceShiftId ? clients.shift(row.sourceShiftId) : null,
@@ -264,7 +268,7 @@ async function getRequest(id, who) {
   ]);
   const names = new Map((templates.value || []).map(template => [template.id, template.name]));
   return {
-    ...row,
+    ...publicRequest(row),
     shiftSwapMode: mode.value ?? null,
     sourceShift: describeRequestShift(source.value, row.branchId, names),
     targetShift: describeRequestShift(target.value, row.branchId, names),
@@ -301,21 +305,95 @@ async function createRequest(body,who) {
   const pending = { ...data, status: "pending" };
   const row = lockedShifts.length ? await addShiftRequest(pending, lockedShifts) : await add("request", pending);
   if (row.targetEmployeeId) await sendNotification({targetEmployeeId:row.targetEmployeeId,branchId:row.branchId,title:row.title,body:row.content,requestId:row.id,requestType:row.type},who,true).catch(e=>console.warn("Không gửi được thông báo đơn:",e.message));
-  return row;
+  return publicRequest(row);
 }
 const reviewingRequests = new Set();
+
+// Ghi ý định trước khi gọi Work. Chỉ lượt đã giữ quyền duyệt được hoàn tất hoặc giải phóng đơn.
+async function changeSwapIntent(id, expected, data) {
+  const db = database.getPrisma();
+  if (db) {
+    const result = await db.request.updateMany({
+      where: { id, type: "shift_swap", status: "pending", swapIntent: expected },
+      data: dates(data),
+    });
+    return result.count === 1;
+  }
+  const row = memory.request.find(item => item.id === id);
+  if (!row || row.status !== "pending" || (row.swapIntent ?? null) !== expected) return false;
+  Object.assign(row, data);
+  return true;
+}
+
+async function completeSwap(row, retry) {
+  const { id, swapIntent } = row;
+  const { attemptId, decision } = JSON.parse(swapIntent);
+  const command = {
+    requestId: id, attemptId, branchId: row.branchId,
+    sourceShiftId: row.sourceShiftId, sourceEmployeeId: row.employeeId,
+    targetShiftId: row.targetShiftId || null, targetEmployeeId: row.targetEmployeeId,
+  };
+  const receipt = retry ? await clients.swapReceipt(id) : null;
+  if (receipt && Object.keys(command).some(key => command[key] !== receipt[key])) {
+    throw error("Biên nhận đổi ca không khớp đơn", 409, "CONFLICT");
+  }
+  if (!receipt) {
+    try {
+      const result = await clients.swapShifts(command);
+      if (result?.requestId !== id || result.attemptId !== attemptId) {
+        throw error("Chưa nhận được biên nhận đổi ca", 502, "BAD_GATEWAY");
+      }
+    } catch (e) {
+      // Các lỗi kết nối hoặc lỗi máy chủ chưa xác định được Work đã ghi lịch hay chưa.
+      if ([400, 403, 404, 409, 422].includes(e.status)) {
+        await changeSwapIntent(id, swapIntent, { swapIntent: null });
+      }
+      throw e;
+    }
+  }
+  const applied = await changeSwapIntent(id, swapIntent, { ...decision, swapIntent: null });
+  if (applied) {
+    await notifyReview(row, true, { userId: decision.reviewedBy, name: decision.reviewedByName, internal: true });
+  }
+  const current = await get("request", id);
+  if (current.status !== "approved") throw error("Đơn vừa thay đổi", 409, "CONFLICT");
+  return publicRequest(current);
+}
+
+async function recoverPendingSwaps() {
+  const db = database.getPrisma();
+  const pending = db
+    ? await db.request.findMany({ where: { swapIntent: { not: null } } })
+    : memory.request.filter(row => row.swapIntent);
+  for (const row of pending) {
+    try { await completeSwap({ ...row }, true); }
+    catch (e) { console.warn("Chưa đối soát được đơn đổi ca", row.id, e.message); }
+  }
+}
+
+async function notifyReview(row, approved, who) {
+  await sendNotification({
+    targetEmployeeId: row.employeeId, branchId: row.branchId, title: "Kết quả đơn đề nghị",
+    body: `${row.title}: ${approved ? "Đã chấp thuận" : "Đã từ chối"}`,
+    requestId: row.id, requestType: row.type,
+  }, who, true).catch(e => console.warn("Không gửi được kết quả đơn:", e.message));
+}
+
 async function reviewRequest(id,approved,body,who,peer=false) {
   const row=await get("request",id); requestRead(row,who);
+  if (approved && row.type === "shift_swap" && row.status === "approved" && row.reviewedBy === who.userId) {
+    return publicRequest(row);
+  }
   if (row.status!=="pending") throw error("Đơn đã được xử lý");
   if (peer) {
-    if (!pendingSwap(row) || !who.employeeId || row.targetEmployeeId !== who.employeeId) {
+    if (row.type !== "shift_swap" || !who.employeeId || row.targetEmployeeId !== who.employeeId) {
       throw error("Bạn không có quyền phản hồi đơn này", 403, "FORBIDDEN");
     }
   } else {
     manager(who);
     branch(who, row.branchId, true);
   }
-  const swapMode = pendingSwap(row) ? await currentSwapMode(row.branchId) : null;
+  const swapMode = pendingSwap(row) ? await currentSwapMode(row.branchId) : row.shiftSwapMode;
   if (peer && swapMode !== "mutual_acceptance") {
     throw error("Đơn này cần được quản lý duyệt", 403, "FORBIDDEN");
   }
@@ -323,6 +401,10 @@ async function reviewRequest(id,approved,body,who,peer=false) {
     throw error("Đơn này do nhân viên đích phản hồi", 403, "FORBIDDEN");
   }
   const swap = approved && row.type === "shift_swap";
+  if (row.swapIntent) {
+    if (!swap) throw error("Đơn đang đối soát thay đổi lịch", 409, "CONFLICT");
+    return completeSwap(row, true);
+  }
   if (swap) await validateSwap(row);
   let leaveShiftId = approved && row.type === "leave" ? row.sourceShiftId : null;
   if (approved && row.type === "leave" && !leaveShiftId && row.title.startsWith("Xin nghỉ ca:")) {
@@ -331,21 +413,22 @@ async function reviewRequest(id,approved,body,who,peer=false) {
     if (matches.length !== 1) throw error("Không xác định được ca xin nghỉ", 409, "CONFLICT");
     leaveShiftId = matches[0].id;
   }
-  const applySchedule = swap
-    ? () => clients.swapShifts({
-        sourceShiftId: row.sourceShiftId,
-        targetShiftId: row.targetShiftId || null,
-        targetEmployeeId: row.targetEmployeeId,
-      }, who)
-    : leaveShiftId
+  const applySchedule = leaveShiftId
       ? () => clients.cancelApprovedLeave({
           shiftId: leaveShiftId, employeeId: row.employeeId, branchId: row.branchId,
         }, who)
       : null;
   const data={status:approved?"approved":"rejected",reviewedBy:uuid(who.userId,"userId"),reviewedByName:who.name,reviewedAt:new Date().toISOString(),reviewNote:body.reviewNote || null};
   if (swapMode) data.shiftSwapMode = swapMode;
+  if (swap) {
+    const swapIntent = JSON.stringify({ attemptId: randomUUID(), decision: data });
+    if (!await changeSwapIntent(id, null, { swapIntent, shiftSwapMode: swapMode })) {
+      throw error("Đơn đang hoặc đã được xử lý", 409, "CONFLICT");
+    }
+    return completeSwap({ ...row, swapIntent }, false);
+  }
   const db = database.getPrisma();
-  const where = { id, status: "pending" };
+  const where = { id, status: "pending", swapIntent: null };
   let updated;
   if (db) {
     const commit = async store => {
@@ -358,7 +441,7 @@ async function reviewRequest(id,approved,body,who,peer=false) {
     updated = applySchedule ? await db.$transaction(commit, { timeout: 10000 }) : await commit(db);
   } else {
     const live = memory.request.find(item => item.id === id);
-    if (live?.status !== "pending" || reviewingRequests.has(id)) throw error("Đơn đang hoặc đã được xử lý", 409, "CONFLICT");
+    if (live?.status !== "pending" || live.swapIntent || reviewingRequests.has(id)) throw error("Đơn đang hoặc đã được xử lý", 409, "CONFLICT");
     reviewingRequests.add(id);
     try {
       if (applySchedule) await applySchedule();
@@ -368,8 +451,8 @@ async function reviewRequest(id,approved,body,who,peer=false) {
       reviewingRequests.delete(id);
     }
   }
-  await sendNotification({targetEmployeeId:row.employeeId,branchId:row.branchId,title:"Kết quả đơn đề nghị",body:`${row.title}: ${approved?"Đã chấp thuận":"Đã từ chối"}`,requestId:id,requestType:row.type},who,true).catch(e=>console.warn("Không gửi được kết quả đơn:",e.message));
-  return updated;
+  await notifyReview(row, approved, who);
+  return publicRequest(updated);
 }
 async function deleteRequest(id,who) {
   const row = await get("request", id);
@@ -385,14 +468,14 @@ async function deleteRequest(id,who) {
     manager(who);
     branch(who, row.branchId, true);
   }
-  if (reviewingRequests.has(id)) throw error("Đơn đang được xử lý", 409, "CONFLICT");
+  if (row.swapIntent || reviewingRequests.has(id)) throw error("Đơn đang được xử lý", 409, "CONFLICT");
   if(row.status!=="pending") throw error("Chỉ xóa đơn đang chờ");
   const db=database.getPrisma();
   if(db) {
-    const result=await db.request.deleteMany({where:{id,status:"pending"}});
+    const result=await db.request.deleteMany({where:{id,status:"pending",swapIntent:null}});
     if(result.count!==1) throw error("Đơn đã được xử lý hoặc đã xóa. Vui lòng tải lại.",409,"CONFLICT");
   } else {
-    const index=memory.request.findIndex(item=>item.id===id && item.status==="pending");
+    const index=memory.request.findIndex(item=>item.id===id && item.status==="pending" && !item.swapIntent);
     if(index<0) throw error("Đơn đã được xử lý hoặc đã xóa. Vui lòng tải lại.",409,"CONFLICT");
     memory.request.splice(index,1);
     for(const notification of memory.notification) if(notification.requestId===id) notification.requestId=null;
@@ -553,4 +636,4 @@ async function soapConfig(who,body) {
   return row?save("soapGatewayConfig",row.id,{...data,status:"unknown",lastPingTime:null,avgResponseTime:null}):add("soapGatewayConfig",{isSingleton:true,status:"unknown",...data});
 }
 async function ping(who) { const row=await soapConfig(who); if(!row) throw error("Chưa cấu hình SOAP"); const start=Date.now(); const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),4000); let status="down"; try{const response=await fetch(row.wsdlUrl,{signal:controller.signal});status=response.ok?"healthy":"degraded";await response.body?.cancel();}catch{}finally{clearTimeout(timer);} return save("soapGatewayConfig",row.id,{status,lastPingTime:new Date().toISOString(),avgResponseTime:`${Date.now()-start}ms`}); }
-module.exports={shiftOptions,listRequests,createRequest,reviewRequest,deleteRequest,getRequest,sendNotification,payrollNotification,listNotifications,readNotification,readAllNotifications,notificationSettings,reminders,contentList,contentWrite,contentGet,contentDelete,backlog,listBacklog,soapConfig,ping};
+module.exports={shiftOptions,listRequests,createRequest,reviewRequest,recoverPendingSwaps,deleteRequest,getRequest,sendNotification,payrollNotification,listNotifications,readNotification,readAllNotifications,notificationSettings,reminders,contentList,contentWrite,contentGet,contentDelete,backlog,listBacklog,soapConfig,ping};

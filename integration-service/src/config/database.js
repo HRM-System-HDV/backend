@@ -11,7 +11,7 @@ try {
   if (!config.databaseUrl) {
     useMemory = true;
   } else {
-    prisma = new PrismaClient();
+    prisma = new PrismaClient({ datasourceUrl: config.databaseUrl });
   }
 } catch (e) {
   if (config.databaseUrl) throw e;
