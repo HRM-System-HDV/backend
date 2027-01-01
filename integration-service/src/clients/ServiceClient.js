@@ -15,11 +15,14 @@ async function call(base, pathname, {method="GET", body, actor} = {}) {
   finally { clearTimeout(timer); }
 }
 module.exports = {
+  adminRecipients: () => call(config.identityServiceUrl, "/api/auth/internal/admin-recipients"),
   employees: query => call(config.organizationServiceUrl, `/api/employees?${new URLSearchParams(query || {})}`),
   employee: id => call(config.organizationServiceUrl, `/api/employees/${encodeURIComponent(id)}`),
   shifts: query => call(config.workServiceUrl, `/api/shifts?${new URLSearchParams(query || {})}`),
   shift: id => call(config.workServiceUrl, `/api/shifts/${encodeURIComponent(id)}`),
+  shiftTemplates: () => call(config.workServiceUrl, "/api/shift-templates"),
   swapShifts: (body, actor) => call(config.workServiceUrl, "/api/shifts/swap", {method:"POST",body,actor}),
+  cancelApprovedLeave: (body, actor) => call(config.workServiceUrl, "/api/shifts/approved-leave", {method:"POST",body,actor}),
   attendanceConfig: branchId => call(config.workServiceUrl, `/api/attendance/config${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ""}`),
   payout: (body, actor) => call(config.payrollServiceUrl, "/api/payroll/payouts", {method:"POST",body,actor}),
 };

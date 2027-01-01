@@ -42,20 +42,29 @@ test("date/overnight boundaries and invalid dates", () => {
   const b = clock.bounds({ workDate: "2026-11-12", scheduledStart: "22:00", scheduledEnd: "06:00" });
   assert.equal((b.end - b.start) / 3600000, 8);
 });
-test("shift summary counts assignments across branches without exposing employee details", async (t) => {
+test("shift summary lists coworkers and counts assignments within the caller's branch", async (t) => {
   const f = await fixture(t);
-  const colleague = employee();
-  const cancelledEmployee = employee();
+  const colleague = employee({ branchId: f.e.branchId, name: "Cùng chi nhánh", phone: "0123456789" });
+  const otherBranch = employee({ name: "Chi nhánh khác" });
+  const cancelledEmployee = employee({ branchId: f.e.branchId });
   const assignment = { templateId: f.template.id, workDate: "2026-11-12" };
   await service.createShift({ ...assignment, employeeId: colleague.id, branchId: colleague.branchId }, admin);
+  await service.createShift({ ...assignment, employeeId: otherBranch.id, branchId: otherBranch.branchId }, admin);
   const cancelled = await service.createShift({
     ...assignment, employeeId: cancelledEmployee.id, branchId: cancelledEmployee.branchId,
   }, admin);
   await service.updateShift(cancelled.id, { status: "đã hủy" }, admin);
   const summary = await service.listShiftSummary(f.actor);
-  assert.deepEqual(summary.filter((row) => row.templateId === f.template.id), [{
+  assert.deepEqual(summary.find((row) => row.templateId === f.template.id), {
     ...assignment, scheduledStart: "07:00", scheduledEnd: "12:00", staffCount: 2,
-  }]);
+    staff: [{ id: f.e.id, name: f.e.name }, { id: colleague.id, name: colleague.name }],
+  });
+  await assert.rejects(service.listShiftSummary(f.actor, otherBranch.branchId), { status: 403 });
+  const manager = { userId: randomUUID(), role: "manager", branchId: f.e.branchId };
+  assert.deepEqual(await service.listShiftSummary(manager), summary);
+  assert.deepEqual(await service.listShiftSummary(admin, f.e.branchId), summary);
+  const all = await service.listShiftSummary(admin);
+  assert.equal(all.find((row) => row.templateId === f.template.id).staffCount, 3);
   const personal = await service.listShifts({ employeeId: f.e.id }, f.actor);
   assert.deepEqual(personal.map((row) => row.id), [f.shift.id]);
 });

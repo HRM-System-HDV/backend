@@ -100,3 +100,13 @@ test("ca và nhân viên được nhờ khác chi nhánh thì chặn", async (t)
   people.set(f.b.id, { ...f.b, branchId: otherBranch });
   await assert.rejects(service.swapShiftEmployees({ sourceShiftId: f.shiftA.id, targetShiftId: f.shiftB.id, targetEmployeeId: f.b.id }, internal), /cùng chi nhánh/);
 });
+
+test("nghỉ ca đã duyệt chỉ hủy ca được chỉ định và có thể thử lại an toàn", async t => {
+  const f = await fixture(t);
+  const payload = { shiftId: f.shiftA.id, employeeId: f.a.id, branchId: f.branchA };
+  await assert.rejects(service.cancelApprovedLeave(payload, admin), { status: 403 });
+  await assert.rejects(service.cancelApprovedLeave({ ...payload, employeeId: f.b.id }, internal), { status: 409 });
+  assert.equal((await service.cancelApprovedLeave(payload, internal)).status, "đã hủy");
+  assert.equal((await service.cancelApprovedLeave(payload, internal)).status, "đã hủy");
+  assert.equal((await service.listShifts({ employeeId: f.b.id }, admin))[0].status, "đang làm");
+});

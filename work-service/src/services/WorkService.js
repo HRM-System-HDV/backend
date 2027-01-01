@@ -185,27 +185,50 @@ async function listShifts(query = {}, caller) {
     .map((r) => { const branchId = r.branchId ?? byEmployee.get(r.employeeId)?.branchId ?? null;
       return shiftProjection({ ...r, branchId }, attendance.find((a) => a.shiftId === r.id), pickConfig(cfgRows, branchId)); });
 }
-async function listShiftSummary(caller) {
+async function listShiftSummary(caller, requestedBranchId) {
   requireCaller(caller);
+  if (requestedBranchId) id(requestedBranchId, "branchId");
+  let branchId = requestedBranchId;
+  let employees;
+  if (!caller.internal && caller.role === "staff") {
+    const employee = await employeeScope(caller.employeeId, caller);
+    branchId = employee.branchId;
+    if (!branchId || (requestedBranchId && requestedBranchId !== branchId)) {
+      throw new ForbiddenError("Không có quyền xem chi nhánh này");
+    }
+    employees = await OrgClient.listEmployees(branchId);
+  } else {
+    employees = await accessibleEmployees(caller, requestedBranchId);
+    if (!caller.internal && caller.role === "manager") branchId = caller.branchId;
+  }
+
+  const byEmployee = new Map(employees.map((employee) => [employee.id, employee]));
   const db = database.getPrisma();
   const shifts = db ? await db.shift.findMany({
-    where: { status: { not: "đã hủy" } },
+    where: {
+      status: { not: "đã hủy" },
+      employeeId: { in: [...byEmployee.keys()] },
+      ...(branchId ? { OR: [{ branchId }, { branchId: null }] } : {}),
+    },
     select: { workDate: true, templateId: true, scheduledStart: true, scheduledEnd: true, employeeId: true },
     orderBy: [{ workDate: "asc" }, { scheduledStart: "asc" }, { id: "asc" }],
-  }) : memory.shift.filter((shift) => shift.status !== "đã hủy");
+  }) : memory.shift.filter((shift) => shift.status !== "đã hủy" &&
+    byEmployee.has(shift.employeeId) && (!branchId || !shift.branchId || shift.branchId === branchId));
   const groups = new Map();
   for (const shift of shifts) {
     const workDate = time.day(shift.workDate);
     const key = `${workDate}:${shift.templateId}`;
     if (!groups.has(key)) {
       const { templateId, scheduledStart, scheduledEnd } = shift;
-      groups.set(key, { workDate, templateId, scheduledStart, scheduledEnd, employees: new Set() });
+      groups.set(key, { workDate, templateId, scheduledStart, scheduledEnd, employees: new Map() });
     }
-    groups.get(key).employees.add(shift.employeeId);
+    const employee = byEmployee.get(shift.employeeId);
+    groups.get(key).employees.set(employee.id, { id: employee.id, name: employee.name });
   }
   return [...groups.values()].map(({ employees, ...summary }) => ({
     ...summary,
     staffCount: employees.size,
+    staff: [...employees.values()],
   }));
 }
 // Lấy ca "thô" (KHÔNG kèm chấm công) — dùng nội bộ cho các thao tác ghi
@@ -300,15 +323,50 @@ async function swapShiftEmployees(payload, caller) {
   return atomic(async (tx) => {
     const liveSource = await find("shift", sourceKey, tx);
     const liveTarget = targetKey ? await find("shift", targetKey, tx) : null;
+    if (liveSource.employeeId !== source.employeeId || liveSource.branchId !== source.branchId ||
+        (liveTarget && (liveTarget.employeeId !== target.employeeId || liveTarget.branchId !== target.branchId))) {
+      throw new ConflictError("Ca vừa được phân lại, vui lòng tải lại");
+    }
     const attended = await rows("attendance", tx);
     for (const row of [liveSource, liveTarget].filter(Boolean)) {
-      if (attended.some((a) => a.shiftId === row.id && (a.checkIn || a.checkOut)) || Date.now() >= time.bounds(row).start.getTime()) throw new ConflictError("Chỉ được hoán đổi ca chưa đến giờ và chưa chấm công");
+      if (row.status === "đã hủy" || attended.some((a) => a.shiftId === row.id && (a.checkIn || a.checkOut)) || Date.now() >= time.bounds(row).start.getTime()) throw new ConflictError("Chỉ được hoán đổi ca chưa đến giờ và chưa chấm công");
     }
     await checkShiftConflict({ ...liveSource, employeeId: targetEmployeeId }, swapped, tx);
     if (liveTarget) await checkShiftConflict({ ...liveTarget, employeeId: source.employeeId }, swapped, tx);
+    // Cùng mẫu và ngày: tạm bỏ ca đích khỏi unique index một phần trong transaction.
+    if (liveTarget && liveSource.templateId === liveTarget.templateId &&
+        time.day(liveSource.workDate) === time.day(liveTarget.workDate)) {
+      const targetStatus = liveTarget.status;
+      await update("shift", targetKey, { status: "đã hủy" }, tx);
+      const savedSource = await update("shift", sourceKey, { employeeId: targetEmployeeId }, tx);
+      const savedTarget = await update("shift", targetKey, {
+        employeeId: source.employeeId, status: targetStatus,
+      }, tx);
+      return { source: savedSource, target: savedTarget };
+    }
     const savedSource = await update("shift", sourceKey, { employeeId: targetEmployeeId }, tx);
     const savedTarget = liveTarget ? await update("shift", targetKey, { employeeId: source.employeeId }, tx) : null;
     return { source: savedSource, target: savedTarget };
+  });
+}
+async function cancelApprovedLeave(payload, caller) {
+  requireCaller(caller);
+  if (!caller.internal) throw new ForbiddenError("Chỉ nghiệp vụ nội bộ được hủy ca đã duyệt nghỉ");
+  const data = fields(payload, ["shiftId", "employeeId", "branchId"]);
+  const shiftId = id(data.shiftId, "shiftId");
+  const employeeId = id(data.employeeId, "employeeId");
+  const branchId = id(data.branchId, "branchId");
+  return atomic(async tx => {
+    const shift = await find("shift", shiftId, tx);
+    if (shift.employeeId !== employeeId || shift.branchId !== branchId) {
+      throw new ConflictError("Ca không còn thuộc nhân viên hoặc chi nhánh của đơn nghỉ");
+    }
+    if (shift.status === "đã hủy") return shift;
+    if (Date.now() >= time.bounds(shift).start.getTime() ||
+        (await rows("attendance", tx)).some(row => row.shiftId === shiftId)) {
+      throw new ConflictError("Chỉ được hủy ca chưa bắt đầu và chưa chấm công");
+    }
+    return update("shift", shiftId, { status: "đã hủy" }, tx);
   });
 }
 async function deleteShift(key, caller) {
@@ -538,6 +596,6 @@ async function deleteTask(key, caller) {
   await IntegrationClient.deleteFileByUrl(row.proofPhotoUrl); return { ok: true };
 }
 module.exports = { getConfig, updateConfig, listTemplates, createTemplate, updateTemplate, deleteTemplate,
-  listShifts, listShiftSummary, createShift, updateShift, swapShiftEmployees, deleteShift, getShiftById, registerShift, listRegistrations, deleteRegistration,
+  listShifts, listShiftSummary, createShift, updateShift, swapShiftEmployees, cancelApprovedLeave, deleteShift, getShiftById, registerShift, listRegistrations, deleteRegistration,
   checkin, checkout, doubleAttendance, saveAttendance, listAttendance,
   listTasks, createTask, updateTask, deleteTask, getTaskById };

@@ -51,8 +51,6 @@ model Branch {
 
 model Department {
   id             String   @id @default(uuid(7)) @db.Uuid
-  // Mã phòng ban DEPT-IT — do người dùng nhập, UNIQUE.
-  departmentCode String   @unique
   name           String
   // Người phụ trách = employees.id, FK thật (lý do như Branch.managerId).
   managerId      String?  @db.Uuid
@@ -68,10 +66,9 @@ model Department {
   @@map("departments")
 }
 
-// Danh mục vị trí (chức danh chuẩn hoá) — dùng mã nghiệp vụ POS-IT.
+// Danh mục vị trí (chức danh chuẩn hoá). Nhân viên tham chiếu vị trí qua UUID.
 model Position {
   id           String   @id @default(uuid(7)) @db.Uuid
-  positionCode String   @unique
   name         String
   departmentId String?  @db.Uuid
   status       String   @default("hoạt động")

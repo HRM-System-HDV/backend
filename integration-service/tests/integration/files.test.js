@@ -14,7 +14,8 @@ test("upload dùng publicId riêng, đọc đúng quyền và PDF quy định c�
   await request(app).get(`/api/files/${uploaded.body.data.publicId}`).set(staff).expect(200);
   await request(app).get(`/api/files/${uploaded.body.data.publicId}`).set({...staff,"x-user-id":randomUUID()}).expect(403);
   await request(app).delete(`/api/files/${uploaded.body.data.publicId}`).set(staff).expect(403);
-  const regulation=(await request(app).post("/api/regulations").set(admin).send({regulationCode:"QD-1",title:"Nội quy",category:"Quy định",summary:"Tóm tắt",content:"Nội dung",effectiveDate:"2026-11-12",scopeBranchId:staff["x-branch-id"]}).expect(201)).body.data;
+  const regulation=(await request(app).post("/api/regulations").set(admin).send({title:"Nội quy",category:"Quy định",summary:"Tóm tắt",content:"Nội dung",effectiveDate:"2026-11-12",scopeBranchId:staff["x-branch-id"]}).expect(201)).body.data;
+  assert.match(regulation.regulationCode, /^QD-[0-9a-f-]+$/);
   const pdf="data:application/pdf;base64,"+Buffer.from("%PDF-1.4\nfile").toString("base64");
   await request(app).post("/api/upload").set(admin).send({file:pdf,folder:"hrm/regulations",regulationId:regulation.id}).expect(201);
   const read=(await request(app).get(`/api/regulations/${regulation.id}`).set(staff).expect(200)).body.data;

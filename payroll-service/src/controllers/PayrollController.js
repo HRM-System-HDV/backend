@@ -13,5 +13,7 @@ module.exports = {
   getPayslip: action((req, actor) => service.getPayslip(req.params.id, actor)),
   generatePayslip: action((req, actor) => service.generatePayslipUseCase(req.body, actor), 201),
   updatePayslip: action((req, actor) => service.updatePayslip(req.params.id, req.body, actor)),
+  reopenPayslip: action((req, actor) => service.reopenPayslip(req.params.id, actor)),
+  complainPayslip: action((req, actor) => service.complainPayslip(req.params.id, req.body, actor), 201),
   confirmPayslip: action((req, actor) => service.confirmPayslip(req.params.id, actor)),
 };

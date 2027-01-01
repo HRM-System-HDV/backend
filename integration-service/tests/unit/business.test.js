@@ -16,6 +16,7 @@ const staff={userId:randomUUID(),employeeId:employeeA.id,role:"staff",branchId:b
 clients.employee=async id=>[employeeA,employeeB].find(e=>e.id===id);
 clients.employees=async query=>[employeeA,employeeB].filter(e=>!query.branchId || e.branchId===query.branchId);
 clients.shifts=async()=>[];
+clients.shiftTemplates=async()=>[];
 // Mặc định giả lập work-service đổi lịch thành công; test nào cần thì ghi lời gọi lại.
 const swapCalls=[];
 clients.swapShifts=async(body)=>{swapCalls.push(body);return{source:null,target:null};};
@@ -71,10 +72,58 @@ test("đổi ca trùng lịch bị từ chối và chỉ nhân viên đích ch�
   await assert.rejects(s.reviewRequest(row.id,true,{},staff,true),/quyền/);
   assert.equal(swapCalls.length,before,"người không phải đích không được đổi lịch");
   assert.equal(row.status,"pending");
-  const result=await s.reviewRequest(row.id,true,{}, {...staff,userId:randomUUID(),employeeId:target.id},true);
+  const recipient = {...staff,userId:randomUUID(),employeeId:target.id};
+  assert.equal((await s.listNotifications(recipient)).find(item => item.requestId === row.id).metadata.requestStatus, "pending");
+  const result=await s.reviewRequest(row.id,true,{},recipient,true);
+  assert.equal((await s.listNotifications(recipient)).find(item => item.requestId === row.id).metadata.requestStatus, "approved");
   assert.equal(result.status,"approved");
   assert.equal(swapCalls.length,before+1,"chấp nhận đơn đổi ca phải đổi lịch thật ở work-service");
   assert.deepEqual(swapCalls[before],{sourceShiftId:source.id,targetShiftId:null,targetEmployeeId:target.id});
+});
+test("đơn đổi ca đang chờ dùng cấu hình chi nhánh mới khi xem và phản hồi", async () => {
+  const owner = { ...employeeA, name: "Đỗ Hoàng Nam" };
+  const recipient = { ...employeeB, branchId: branchA, name: "Trần Đức Huy" };
+  const source = { id: randomUUID(), employeeId: owner.id, branchId: branchA, workDate: "2099-01-03",
+    templateId: randomUUID(), scheduledStart: "08:00", scheduledEnd: "12:00", attendance: null };
+  const target = { ...source, id: randomUUID(), employeeId: recipient.id,
+    templateId: randomUUID(), scheduledStart: "13:00", scheduledEnd: "17:00" };
+  const previous = { ...clients };
+  try {
+    clients.employee = async id => [owner, recipient].find(employee => employee.id === id);
+    clients.shift = async id => [source, target].find(shift => shift.id === id);
+    clients.shifts = async () => [];
+    clients.shiftTemplates = async () => [{ id: source.templateId, name: "Ca Sáng" }, { id: target.templateId, name: "Ca Chiều" }];
+    let shiftSwapMode = "manager_approval";
+    clients.attendanceConfig = async branchId => {
+      assert.equal(branchId, branchA);
+      return { shiftSwapMode };
+    };
+    const row = await s.createRequest({
+      type: "shift_swap", title: "Đổi ca", content: "Vướng lịch học",
+      sourceShiftId: source.id, targetShiftId: target.id, targetEmployeeId: recipient.id,
+    }, staff);
+    const recipientActor = { ...staff, employeeId: recipient.id };
+    assert.equal(row.shiftSwapMode, "manager_approval");
+    await assert.rejects(s.reviewRequest(row.id, false, {}, recipientActor, true), /cần được quản lý duyệt/);
+
+    shiftSwapMode = "mutual_acceptance";
+    const details = await s.getRequest(row.id, recipientActor);
+    assert.equal(details.shiftSwapMode, "mutual_acceptance");
+    const pending = await s.listRequests({ status: "pending", type: "shift_swap" }, manager);
+    assert.equal(pending.find(item => item.id === row.id).shiftSwapMode, "mutual_acceptance");
+    await assert.rejects(s.reviewRequest(row.id, false, {}, manager), /nhân viên đích phản hồi/);
+    assert.deepEqual(details.sourceShift, { name: "Ca Sáng", date: "2099-01-03", start: "08:00", end: "12:00", branchId: branchA });
+    assert.equal(details.targetShift.name, "Ca Chiều");
+    assert.equal(details.senderName, owner.name);
+    assert.equal(details.recipientName, recipient.name);
+    await assert.rejects(s.getRequest(row.id, { ...staff, employeeId: randomUUID() }), /người khác/);
+    const reviewed = await s.reviewRequest(row.id, false, {}, recipientActor, true);
+    assert.equal(reviewed.status, "rejected");
+    shiftSwapMode = "manager_approval";
+    assert.equal((await s.getRequest(row.id, recipientActor)).shiftSwapMode, "mutual_acceptance");
+  } finally {
+    Object.assign(clients, previous);
+  }
 });
 test("work-service từ chối đổi lịch thì đơn vẫn còn pending và không gửi kết quả",async()=>{
   const target={...employeeB,branchId:branchA};const previousEmployee=clients.employee;clients.employee=async id=>id===employeeA.id?employeeA:target;
@@ -148,4 +197,72 @@ test("request deletion is pending-only and uses an atomic status condition", asy
     await assert.rejects(s.deleteRequest(id,manager),{status:409});
     assert.deepEqual(where,{id,status:"pending"});
   } finally {db.getPrisma=previous;}
+});
+
+test("đơn đổi ca khóa cả hai ca, người nhận có thể hủy và tiếp tục xin nghỉ", async () => {
+  const recipient = { ...employeeB, branchId: branchA };
+  const recipientActor = { ...staff, userId: randomUUID(), employeeId: recipient.id };
+  const source = { id: randomUUID(), employeeId: employeeA.id, branchId: branchA,
+    workDate: "2099-01-03", templateId: randomUUID(), scheduledStart: "08:00",
+    scheduledEnd: "12:00", status: "đang làm", attendance: null };
+  const target = { ...source, id: randomUUID(), employeeId: recipient.id,
+    templateId: randomUUID(), scheduledStart: "13:00", scheduledEnd: "17:00" };
+  const leave = shift => ({
+    type: "leave", title: "Xin nghỉ ca: Ca làm việc", content: "Vướng lịch học",
+    sourceShiftId: shift.id, leaveStartDate: shift.workDate, leaveEndDate: shift.workDate,
+  });
+  const swap = {
+    type: "shift_swap", title: "Đổi ca", content: "Vướng lịch học",
+    sourceShiftId: source.id, targetShiftId: target.id, targetEmployeeId: recipient.id,
+  };
+  const previous = { ...clients };
+  try {
+    clients.employee = async id => [employeeA, recipient].find(employee => employee.id === id);
+    clients.shift = async id => [source, target].find(shift => shift.id === id);
+    clients.shifts = async () => [];
+    clients.attendanceConfig = async () => ({ shiftSwapMode: "mutual_acceptance" });
+    const results = await Promise.allSettled([s.createRequest(swap, staff), s.createRequest(swap, staff)]);
+    const accepted = results.filter(result => result.status === "fulfilled");
+    assert.equal(accepted.length, 1);
+    const request = accepted[0].value;
+    const receiverLocks = await s.listRequests({ shiftId: target.id }, recipientActor);
+    assert.deepEqual(receiverLocks.map(row => row.id), [request.id]);
+    await assert.rejects(s.createRequest(leave(source), staff), { status: 409 });
+    await assert.rejects(s.createRequest(leave(target), recipientActor), { status: 409 });
+    await assert.rejects(s.deleteRequest(request.id, { ...recipientActor, employeeId: randomUUID() }), { status: 403 });
+    await s.deleteRequest(request.id, recipientActor);
+    const leaveRequest = await s.createRequest(leave(target), recipientActor);
+    await assert.rejects(s.createRequest(swap, staff), { status: 409 });
+    await s.deleteRequest(leaveRequest.id, recipientActor);
+    const cover = await s.createRequest({ ...swap, targetShiftId: undefined }, staff);
+    await assert.rejects(s.createRequest(leave(source), staff), { status: 409 });
+    await assert.rejects(s.deleteRequest(cover.id, recipientActor), { status: 403 });
+    await s.deleteRequest(cover.id, staff);
+  } finally {
+    Object.assign(clients, previous);
+  }
+});
+
+
+test("duyệt xin nghỉ ca hủy đúng ca; lỗi Work giữ nguyên đơn chờ duyệt", async (t) => {
+  const shift = {
+    id: randomUUID(), employeeId: employeeA.id, branchId: branchA,
+    workDate: "2099-01-01", scheduledStart: "07:00", scheduledEnd: "12:00",
+    status: "đang làm", attendance: null,
+  };
+  t.mock.method(clients, "employee", async () => employeeA);
+  t.mock.method(clients, "shift", async () => shift);
+  const submit = () => s.createRequest({
+    type: "leave", title: "Xin nghỉ ca: Ca sáng", content: "Việc gia đình",
+    leaveStartDate: shift.workDate, leaveEndDate: shift.workDate, sourceShiftId: shift.id,
+  }, staff);
+  const row = await submit();
+  t.mock.method(clients, "cancelApprovedLeave", async () => { throw new Error("Work không phản hồi"); });
+  await assert.rejects(s.reviewRequest(row.id, true, {}, manager), /Work không phản hồi/);
+  assert.equal((await s.getRequest(row.id, staff)).status, "pending");
+  const cancel = t.mock.method(clients, "cancelApprovedLeave", async () => ({ ...shift, status: "đã hủy" }));
+  assert.equal((await s.reviewRequest(row.id, true, {}, manager)).status, "approved");
+  assert.deepEqual(cancel.mock.calls[0].arguments[0], {
+    shiftId: shift.id, employeeId: employeeA.id, branchId: branchA,
+  });
 });

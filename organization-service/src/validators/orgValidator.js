@@ -4,8 +4,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const employeeFields = ["name","email","phone","gender","birthDate","province","ward","street","cccd","issueDate","issuePlace","cccdFront","cccdBack","avatar","branchId","departmentId","positionId","status","resignedAt","joinDate","salaryType","salary","standardWorkDays","bankName","bankAccountNumber","bankAccountName"];
 const fields = {
   branch: ["name","address","managerId","status"],
-  department: ["departmentCode","name","managerId","status"],
-  position: ["positionCode","name","departmentId","status"],
+  department: ["name","managerId","status"],
+  position: ["name","departmentId","status"],
   employee: employeeFields,
 };
 const dateFields = ["birthDate","issueDate","resignedAt","joinDate"];
@@ -61,7 +61,6 @@ function normalize(kind, body, partial = false) {
     if (typeof out.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email)) throw new ValidationError("Email không hợp lệ");
     out.email = out.email.toLowerCase();
   }
-  for (const code of ["departmentCode", "positionCode"]) if (out[code] !== undefined && !out[code]) throw new ValidationError("Mã nghiệp vụ không được để trống");
   if (out.name !== undefined && !out.name) throw new ValidationError("Tên không được để trống");
   if (out.status !== undefined && !out.status) throw new ValidationError("Trạng thái không được để trống");
   if (kind === "branch" && out.address !== undefined && (typeof out.address !== "string" || !out.address)) throw new ValidationError("Địa chỉ chi nhánh không được để trống");
@@ -70,7 +69,7 @@ function normalize(kind, body, partial = false) {
   if (kind === "position" && out.status !== undefined && !["hoạt động", "tạm dừng"].includes(out.status)) throw new ValidationError("Trạng thái vị trí phải là hoạt động hoặc tạm dừng");
   if (out.salaryType !== undefined && !["monthly","hourly"].includes(out.salaryType)) throw new ValidationError("Kiểu lương phải là monthly hoặc hourly");
   if (!partial) {
-    const required = kind === "employee" ? ["name","email","salaryType","salary"] : kind === "department" ? ["name","departmentCode"] : kind === "position" ? ["name","positionCode"] : ["name","address"];
+    const required = kind === "employee" ? ["name","email","salaryType","salary"] : kind === "branch" ? ["name","address"] : ["name"];
     for (const key of required) if (out[key] === undefined || out[key] === null || out[key] === "") throw new ValidationError(`Thiếu trường bắt buộc: ${key}`);
   }
   return out;

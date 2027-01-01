@@ -13,6 +13,7 @@ router.delete("/shifts/:id", c.deleteShift);
 router.post("/shifts/:id/assign", c.assignShift);
 // Nội bộ: integration-service đổi lịch thật khi duyệt/chấp nhận đơn đổi ca.
 router.post("/shifts/swap", c.swapShifts);
+router.post("/shifts/approved-leave", c.cancelApprovedLeave);
 router.get("/shift-templates", c.listTemplates);
 router.post("/shift-templates", c.createTemplate);
 router.put("/shift-templates/:id", c.updateTemplate);
