@@ -22,6 +22,7 @@ module.exports = {
   shift: id => call(config.workServiceUrl, `/api/shifts/${encodeURIComponent(id)}`),
   shiftTemplates: () => call(config.workServiceUrl, "/api/shift-templates"),
   swapShifts: (body, actor) => call(config.workServiceUrl, "/api/shifts/swap", {method:"POST",body,actor}),
+  swapReceipt: requestId => call(config.workServiceUrl, `/api/shifts/swap/${encodeURIComponent(requestId)}`),
   cancelApprovedLeave: (body, actor) => call(config.workServiceUrl, "/api/shifts/approved-leave", {method:"POST",body,actor}),
   attendanceConfig: branchId => call(config.workServiceUrl, `/api/attendance/config${branchId ? `?branchId=${encodeURIComponent(branchId)}` : ""}`),
   payout: (body, actor) => call(config.payrollServiceUrl, "/api/payroll/payouts", {method:"POST",body,actor}),

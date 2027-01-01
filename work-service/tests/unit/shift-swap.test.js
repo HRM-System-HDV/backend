@@ -49,6 +49,40 @@ test("duyệt đơn đổi ca hoán đổi HAI chiều trên lịch phân ca", a
   assert.deepEqual(shifts.find((s) => s.id === f.shiftB.id).employeeId, f.a.id);
 });
 
+test("hai lượt gửi đồng thời cho một đơn chỉ đổi lịch một lần và lưu đúng biên nhận", async t => {
+  const f = await fixture(t);
+  const command = {
+    requestId: randomUUID(), attemptId: randomUUID(), branchId: f.branchA,
+    sourceShiftId: f.shiftA.id, sourceEmployeeId: f.a.id, targetShiftId: f.shiftB.id, targetEmployeeId: f.b.id,
+  };
+  const submit = () => service.swapShiftEmployees(command, internal);
+  const [first, second] = await Promise.all([submit(), submit()]);
+  assert.deepEqual(second, first);
+  assert.equal(first.source.employeeId, f.b.id);
+  assert.equal(first.target.employeeId, f.a.id);
+  assert.deepEqual(await service.getSwapReceipt(command.requestId, internal), command);
+  await assert.rejects(service.getSwapReceipt(command.requestId, admin), {status: 403});
+  await assert.rejects(service.swapShiftEmployees({ ...command, targetShiftId: null }, internal), {status: 409});
+  f.setTime("2026-11-12T07:30:00+07:00");
+  assert.deepEqual(await submit(), first);
+});
+
+test("từ chối một lượt phải chặn cả bản sao tới muộn, nhưng đơn có thể được duyệt lại", async t => {
+  const f = await fixture(t);
+  const command = {
+    requestId: randomUUID(), attemptId: randomUUID(), branchId: f.branchA,
+    sourceShiftId: f.shiftA.id, sourceEmployeeId: f.a.id, targetShiftId: null, targetEmployeeId: f.b.id,
+  };
+  people.set(f.b.id, { ...f.b, status: "nghỉ việc" });
+  await assert.rejects(service.swapShiftEmployees(command, internal), {status: 403});
+  people.set(f.b.id, f.b);
+  await assert.rejects(service.swapShiftEmployees(command, internal), {status: 403});
+  assert.equal(await service.getSwapReceipt(command.requestId, internal), null);
+  const result = await service.swapShiftEmployees({ ...command, attemptId: randomUUID() }, internal);
+  assert.equal(result.source.employeeId, f.b.id);
+  assert.equal(result.target, null);
+});
+
 test("nhờ làm thay (không có ca đích) chỉ chuyển ca nguồn sang người được nhờ", async (t) => {
   const f = await fixture(t);
   const result = await service.swapShiftEmployees({ sourceShiftId: f.shiftA.id, targetShiftId: null, targetEmployeeId: f.b.id }, internal);

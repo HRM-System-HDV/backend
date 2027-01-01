@@ -246,3 +246,15 @@ enum ShiftSwapMode {
   manager_approval
   mutual_acceptance
 }
+
+// Mỗi lượt duyệt có một kết quả. Chỉ một lượt được phép đổi lịch cho mỗi đơn.
+model ShiftSwapReceipt {
+  id        String   @id @db.Uuid // attemptId do Integration cấp
+  requestId String   @db.Uuid
+  command   Json
+  applied   Boolean
+  result    Json
+  createdAt DateTime @default(now())
+
+  @@map("shift_swap_receipts")
+}

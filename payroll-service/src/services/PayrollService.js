@@ -57,7 +57,7 @@ function calculateSalary(employee, records, bonus = 0) {
   for (const row of records) {
     if (!row.shiftId || seen.has(row.shiftId) || row.employeeId !== employee.id || !row.checkIn || !row.checkOut || row.shift?.status === "đã hủy") continue;
     const duration = Date.parse(row.checkOut) - Date.parse(row.checkIn);
-    if (!Number.isFinite(duration) || duration < 0) continue;
+    if (!Number.isFinite(duration) || duration <= 0 || row.status === "needs_review") continue;
     seen.add(row.shiftId); milliseconds += duration; count++;
     penalties.push(money(row.penaltyAmount ?? 0, "penaltyAmount"));
   }

@@ -83,6 +83,7 @@ const cases = [
   ["PUT", "/api/shifts/s1", "staff", false],
   ["DELETE", "/api/shifts/s1", "staff", false],
   ["POST", "/api/shifts/s1/assign", "staff", false],
+  ["GET", "/api/shifts/swap/request-id", "admin", false],
   ["POST", "/api/shifts/register", "staff", true],
   ["POST", "/api/shifts/unregister", "staff", true],
   ["DELETE", "/api/shifts/registrations/r1", "staff", true],

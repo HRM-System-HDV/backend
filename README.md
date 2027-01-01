@@ -31,7 +31,8 @@ Các script gốc chạy trên Windows và Unix. Với PowerShell chặn `npm.ps
 - Migration `20261112230000_hrm_uuid_redesign` đã được tạo cho cả năm DB. Nó chỉ thay cấu trúc cũ khi các bảng nghiệp vụ đều trống; nếu có bản ghi thì dừng và yêu cầu migration dữ liệu riêng. Không dùng reset để vượt kiểm tra này.
 - Migration đã áp dụng trên năm DB local trong đợt tái cấu trúc. Triển khai ở môi trường khác dùng `npm run prisma:deploy` sau khi kiểm tra DB đích. Không tự chạy seed để tạo tài khoản/mật khẩu mặc định.
 - Test dùng dữ liệu cô lập, không chứng minh migration hay truy vấn trên DB thật đã chạy thành công.
-- Migration mới chứa các CHECK/index đã chốt. `npm run test:database` kiểm chứng ghi dữ liệu và ràng buộc trên DB cấu hình trong `.env`, rồi rollback toàn bộ bản ghi thử; cần Postgres đang chạy. `npm run test:flow` chạy sáu service HTTP cô lập bằng memory, không kết nối DB thật.
+- Migration mới chứa các CHECK/index đã chốt. `npm run test:database` kiểm chứng ghi dữ liệu và ràng buộc trên DB cấu hình trong `.env`, rồi rollback toàn bộ bản ghi thử; cần Postgres đang chạy. `npm run test:flow` mặc định chạy sáu tiến trình HTTP cô lập trong bộ nhớ. Khi đặt `HRM_FLOW_POSTGRES_URL` tới DB postgres cục bộ (URL không có chuỗi truy vấn), bộ thử cần tài khoản có quyền tạo DB. Nó tạo năm DB thử riêng với tiền tố `hrm_flow_`, chạy migration và dọn các DB này khi kết thúc. Chạy `npm run prisma:generate` trước để đồng bộ các client.
+- `node --test tests/shift-recovery.test.cjs` kiểm tra phục hồi khi lỗi kết nối. Để kiểm tra cả hoàn tác trước commit, tạo hai DB PostgreSQL thử riêng `swap_work_test` và `swap_integration_test`. Trong từng dịch vụ Work và Integration, đặt `DATABASE_URL` cho đúng DB thử rồi chạy `npm run prisma:deploy`. Tại backend, đặt `WORK_SWAP_TEST_URL` và `INTEGRATION_SWAP_TEST_URL` tương ứng trước khi chạy lại. Bộ thử lưu dữ liệu trong hai DB thử này.
 
 ## Hợp đồng quản lý chi nhánh
 

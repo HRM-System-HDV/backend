@@ -116,11 +116,11 @@ async function goiPayroll(method, duongDan, body) {
   return { status: res.status, json };
 }
 function xmlSoap(idempotencyKey, debitAccount, totalAmount, payslipIds) {
-  return `<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><PayoutRequest>` +
+  return `<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><tns:PayoutRequest xmlns:tns="http://hrm.company.com/payroll">` +
     `<idempotencyKey>${idempotencyKey}</idempotencyKey><debitAccount>${debitAccount}</debitAccount>` +
     `<content>Chi lương qua SOAP</content><totalAmount>${totalAmount}</totalAmount><beneficiaryCount>1</beneficiaryCount>` +
     payslipIds.map(id => `<payslipId>${id}</payslipId>`).join("") +
-    `</PayoutRequest></soap:Body></soap:Envelope>`;
+    `</tns:PayoutRequest></soap:Body></soap:Envelope>`;
 }
 async function goiSoap(xml) {
   const res = await fetch(`${congIntegration}/soap/payroll`, { method: "POST", headers: { ...admin, "Content-Type": "text/xml" }, body: xml, signal: AbortSignal.timeout(15000) });
@@ -164,7 +164,12 @@ test("SOAP: chi phiếu CHƯA xác nhận => soap:Fault (soap:Client, tiếng Vi
   // (3) Gửi lại CÙNG idempotencyKey => không trừ tiền lần hai.
   const trung = await goiSoap(xmlSoap(khoa, soTaiKhoan, thucLinh, [phieu.json.data.id]));
   assert.equal(trung.status, 200, trung.body);
-  assert.match(trung.body, /PayoutResponse/);
+  assert.equal(trung.body, thanhCong.body);
+  const khacNoiDung = xmlSoap(khoa, soTaiKhoan, thucLinh, [phieu.json.data.id])
+    .replace("Chi lương qua SOAP", "Chi lương đã chỉnh sửa");
+  const xungDot = await goiSoap(khacNoiDung);
+  assert.equal(xungDot.status, 409, xungDot.body);
+  assert.match(xungDot.body, /<faultcode>soap:Client<\/faultcode>/);
   const sauTrung = await goiPayroll("GET", "/payroll/bank-accounts");
   assert.equal(String(sauTrung.json.data.find(row => row.accountNumber === soTaiKhoan).balance), "700000", "Gửi lại cùng lệnh chi không được trừ tiền lần hai");
 });

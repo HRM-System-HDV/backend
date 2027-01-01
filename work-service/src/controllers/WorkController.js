@@ -15,6 +15,7 @@ module.exports = {
   assignShift: execute((req, caller) => WorkService.updateShift(req.params.id, { employeeId: req.body.employeeId }, caller)),
   cancelApprovedLeave: execute((req, caller) => WorkService.cancelApprovedLeave(req.body, caller)),
   swapShifts: execute((req, caller) => WorkService.swapShiftEmployees(req.body, caller)),
+  swapReceipt: execute((req, caller) => WorkService.getSwapReceipt(req.params.requestId, caller)),
   listTemplates: execute((_req, caller) => WorkService.listTemplates(caller)),
   createTemplate: execute((req, caller) => WorkService.createTemplate(req.body, caller), 201),
   updateTemplate: execute((req, caller) => WorkService.updateTemplate(req.params.id, req.body, caller)),

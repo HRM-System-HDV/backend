@@ -14,7 +14,7 @@ const DEFAULT_CONFIG = Object.freeze({ gracePeriodMinutes: 0, checkoutWindowMinu
   shiftSwapMode: "manager_approval", latePenaltyPct: 10, earlyLeavePenaltyPct: 10,
   earlyCheckinMinutes: 15, allowDoubleCheckin: false, doubleCheckinEarlyMinutes: 0,
   doubleCheckinLateMinutes: 0, requireReasonSwap: true, requireWifi: true });
-const models = ["shiftTemplate", "shift", "attendance", "shiftRegistration", "task", "attendanceConfig"];
+const models = ["shiftTemplate", "shift", "attendance", "shiftRegistration", "task", "attendanceConfig", "shiftSwapReceipt"];
 const memory = Object.fromEntries(models.map((key) => [key, []]));
 let memoryQueue = Promise.resolve();
 
@@ -167,10 +167,15 @@ async function deleteTemplate(key, caller) {
     return remove("shiftTemplate", key, tx);
   });
 }
+// Also normalize saved rows from before zero-length attendance was flagged.
+function reviewAttendance(row) {
+  if (!row?.checkIn || !row.checkOut || new Date(row.checkOut) > new Date(row.checkIn)) return row;
+  return { ...row, status: "needs_review", penaltyAmount: "0" };
+}
 function shiftProjection(shift, attendance, cfg) {
   const { start, end } = time.bounds(shift); const now = Date.now();
   const checkOutExpired = now >= end.getTime() + cfg.checkoutWindowMinutes * 60000;
-  return { ...shift, attendance: attendance || null,
+  return { ...shift, attendance: reviewAttendance(attendance) || null,
     attendanceState: attendance?.checkOut ? "completed" : attendance?.checkIn ? (checkOutExpired ? "missed_checkout" : "working") : (now >= start.getTime() + 60000 ? "missed_checkin" : "not_started"),
     canCheckout: !!attendance?.checkIn && !attendance.checkOut && !checkOutExpired && shift.status !== "đã hủy" };
 }
@@ -295,19 +300,91 @@ async function updateShift(key, payload, caller) {
     return update("shift", key, data, tx);
   });
 }
-// Hoán đổi ca theo đơn shift_swap đã được duyệt/chấp nhận. Đây là thao tác NỘI BỘ:
-// integration-service gọi bằng x-internal-token vì người phản hồi đơn có thể là nhân
-// viên (chế độ mutual_acceptance) nên không vượt qua được manager() của PUT /shifts/:id.
-// Đổi lịch THẬT (khác với các loại đơn khác vốn chỉ là mẫu đơn) và chỉ đổi khi cả hai
-// ca còn chưa tới giờ và chưa chấm công; thất bại thì đơn vẫn còn pending.
-async function swapShiftEmployees(payload, caller) {
+function requireSwapCaller(caller) {
   requireCaller(caller);
   if (!caller.internal) throw new ForbiddenError("Chỉ nghiệp vụ nội bộ được hoán đổi ca");
-  const data = fields(payload, ["sourceShiftId", "targetShiftId", "targetEmployeeId"]);
+}
+
+async function lookupSwap(requestId, attemptId, tx) {
+  const db = tx || database.getPrisma();
+  if (!db) return memory.shiftSwapReceipt.find(row =>
+    row.id === attemptId || (row.requestId === requestId && row.applied));
+  const applied = { requestId, applied: true };
+  return db.shiftSwapReceipt.findFirst({
+    where: attemptId ? { OR: [{ id: attemptId }, applied] } : applied,
+  });
+}
+
+async function getSwapReceipt(requestId, caller) {
+  requireSwapCaller(caller);
+  const receipt = await lookupSwap(id(requestId, "requestId"));
+  return receipt ? { requestId, attemptId: receipt.id, ...receipt.command } : null;
+}
+
+function replaySwap(receipt, command) {
+  if (Object.keys(command).some(key => command[key] !== receipt.command[key])) {
+    throw new ConflictError("Mã đơn hoặc lượt duyệt đã dùng cho yêu cầu khác");
+  }
+  if (!receipt.applied) throw Object.assign(new Error(receipt.result.message), receipt.result);
+  return structuredClone(receipt.result);
+}
+
+// Lịch và biên nhận thành công dùng chung giao dịch. Nếu hai lần gọi cùng một lượt
+// cạnh tranh, khóa chính chỉ cho phép ghi một kết quả, kể cả khi một bên từ chối.
+async function swapShiftEmployees(payload, caller) {
+  requireSwapCaller(caller);
+  const data = fields(payload, ["sourceShiftId", "targetShiftId", "targetEmployeeId",
+    "sourceEmployeeId", "branchId", "requestId", "attemptId"]);
+  if (data.requestId === undefined && data.attemptId === undefined) {
+    return applySwap(data, caller);
+  }
+  const attemptId = id(data.attemptId, "attemptId");
+  const requestId = id(data.requestId, "requestId");
+  const command = {
+    requestId,
+    branchId: id(data.branchId, "branchId"),
+    sourceEmployeeId: id(data.sourceEmployeeId, "sourceEmployeeId"),
+    sourceShiftId: id(data.sourceShiftId, "sourceShiftId"),
+    targetEmployeeId: id(data.targetEmployeeId, "targetEmployeeId"),
+    targetShiftId: data.targetShiftId == null ? null : id(data.targetShiftId, "targetShiftId"),
+  };
+  const previous = await lookupSwap(requestId, attemptId);
+  if (previous) return replaySwap(previous, command);
+  const receipt = { id: attemptId, requestId, command };
+  try {
+    return await applySwap(command, caller, receipt);
+  } catch (err) {
+    if (err.status >= 400 && err.status < 500) {
+      const result = { message: err.message, status: err.status, code: err.code };
+      try {
+        await atomic(async tx => {
+          if (!await lookupSwap(requestId, attemptId, tx)) {
+            await create("shiftSwapReceipt", { ...receipt, applied: false, result }, tx);
+          }
+        });
+      } catch (failure) {
+        if (!["P2002", "P2034"].includes(failure.code)) throw failure;
+      }
+    }
+    const winner = await lookupSwap(requestId, attemptId);
+    if (winner) return replaySwap(winner, command);
+    // Không coi lỗi tuần tự hóa là một từ chối dứt điểm khi chưa có biên nhận.
+    if (["P2002", "P2034"].includes(err.code) || err.status < 500) {
+      throw new InternalServerError("Chưa xác định kết quả đổi ca, vui lòng thử lại", err);
+    }
+    throw err;
+  }
+}
+
+async function applySwap(data, caller, receipt) {
   const sourceKey = id(data.sourceShiftId, "sourceShiftId");
   const targetEmployeeId = id(data.targetEmployeeId, "targetEmployeeId");
   const targetKey = data.targetShiftId ? id(data.targetShiftId, "targetShiftId") : null;
   const source = await getRawShift(sourceKey, caller);
+  if (receipt && (source.employeeId !== data.sourceEmployeeId || source.branchId !== data.branchId)) {
+    throw new ConflictError("Ca nguồn đã đổi nhân viên hoặc chi nhánh");
+  }
+  if (source.employeeId === targetEmployeeId) throw new ConflictError("Không được đổi ca cho chính mình");
   const targetEmployee = await employeeScope(targetEmployeeId, caller, { requireActive: true });
   let target = null;
   if (targetKey) {
@@ -321,6 +398,10 @@ async function swapShiftEmployees(payload, caller) {
   }
   const swapped = [sourceKey, ...(targetKey ? [targetKey] : [])];
   return atomic(async (tx) => {
+    if (receipt) {
+      const previous = await lookupSwap(receipt.requestId, receipt.id, tx);
+      if (previous) return replaySwap(previous, receipt.command);
+    }
     const liveSource = await find("shift", sourceKey, tx);
     const liveTarget = targetKey ? await find("shift", targetKey, tx) : null;
     if (liveSource.employeeId !== source.employeeId || liveSource.branchId !== source.branchId ||
@@ -334,18 +415,22 @@ async function swapShiftEmployees(payload, caller) {
     await checkShiftConflict({ ...liveSource, employeeId: targetEmployeeId }, swapped, tx);
     if (liveTarget) await checkShiftConflict({ ...liveTarget, employeeId: source.employeeId }, swapped, tx);
     // Cùng mẫu và ngày: tạm bỏ ca đích khỏi unique index một phần trong transaction.
+    const targetStatus = liveTarget?.status;
     if (liveTarget && liveSource.templateId === liveTarget.templateId &&
         time.day(liveSource.workDate) === time.day(liveTarget.workDate)) {
-      const targetStatus = liveTarget.status;
       await update("shift", targetKey, { status: "đã hủy" }, tx);
-      const savedSource = await update("shift", sourceKey, { employeeId: targetEmployeeId }, tx);
-      const savedTarget = await update("shift", targetKey, {
-        employeeId: source.employeeId, status: targetStatus,
-      }, tx);
-      return { source: savedSource, target: savedTarget };
     }
     const savedSource = await update("shift", sourceKey, { employeeId: targetEmployeeId }, tx);
-    const savedTarget = liveTarget ? await update("shift", targetKey, { employeeId: source.employeeId }, tx) : null;
+    const savedTarget = liveTarget ? await update("shift", targetKey, {
+      employeeId: source.employeeId, status: targetStatus,
+    }, tx) : null;
+    if (receipt) {
+      const result = JSON.parse(JSON.stringify({
+        requestId: receipt.requestId, attemptId: receipt.id, source: savedSource, target: savedTarget,
+      }));
+      await create("shiftSwapReceipt", { ...receipt, applied: true, result }, tx);
+      return structuredClone(result);
+    }
     return { source: savedSource, target: savedTarget };
   });
 }
@@ -407,8 +492,11 @@ async function wifi(employee, payload) {
   if (!configs.some((r) => r.branchId === employee.branchId && r.status === "hoạt động" && String(r.bssid).toLowerCase() === bssid && (!ssid || r.ssid === ssid))) throw new ForbiddenError("Wi-Fi không thuộc chi nhánh được phép chấm công");
 }
 function attendanceEvaluation(row, shift, employee, cfg) {
-  if (!row.checkIn || !row.checkOut) return { ...row, penaltyAmount: "0", earnedSalary: "0", workedSeconds: 0, complete: false, shift };
-  const seconds = Math.max(0, (new Date(row.checkOut) - new Date(row.checkIn)) / 1000);
+  const reviewed = reviewAttendance(row);
+  if (!row.checkIn || !row.checkOut || reviewed.status === "needs_review") {
+    return { ...reviewed, penaltyAmount: "0", earnedSalary: "0", workedSeconds: 0, complete: false, shift };
+  }
+  const seconds = (new Date(row.checkOut) - new Date(row.checkIn)) / 1000;
   const { start, end } = time.bounds(shift);
   const late = new Date(row.checkIn) > new Date(start.getTime() + cfg.gracePeriodMinutes * 60000);
   const early = new Date(row.checkOut) < end;
@@ -457,7 +545,10 @@ async function checkout(payload, caller) {
     if (now >= new Date(time.bounds(live).end.getTime() + cfg.checkoutWindowMinutes * 60000)) fail("Ca đã hết hạn checkout, vui lòng chấm công ca khác hoặc gửi đơn");
     if (now < new Date(current.checkIn)) fail("Giờ ra không thể trước giờ vào");
     const evaluated = attendanceEvaluation({ ...current, checkOut: now }, live, employee, cfg);
-    return update("attendance", current.id, { checkOut: now, penaltyAmount: evaluated.penaltyAmount, status: evaluated.status, penaltyNote: evaluated.status === "present" ? null : "Phạt phần trăm theo giờ vào/ra ca" }, tx);
+    return update("attendance", current.id, {
+      checkOut: now, penaltyAmount: evaluated.penaltyAmount, status: evaluated.status,
+      penaltyNote: evaluated.complete && evaluated.status !== "present" ? "Phạt phần trăm theo giờ vào/ra ca" : null,
+    }, tx);
   });
 }
 async function doubleAttendance(payload, caller) {
@@ -596,6 +687,6 @@ async function deleteTask(key, caller) {
   await IntegrationClient.deleteFileByUrl(row.proofPhotoUrl); return { ok: true };
 }
 module.exports = { getConfig, updateConfig, listTemplates, createTemplate, updateTemplate, deleteTemplate,
-  listShifts, listShiftSummary, createShift, updateShift, swapShiftEmployees, cancelApprovedLeave, deleteShift, getShiftById, registerShift, listRegistrations, deleteRegistration,
+  listShifts, listShiftSummary, createShift, updateShift, swapShiftEmployees, getSwapReceipt, cancelApprovedLeave, deleteShift, getShiftById, registerShift, listRegistrations, deleteRegistration,
   checkin, checkout, doubleAttendance, saveAttendance, listAttendance,
   listTasks, createTask, updateTask, deleteTask, getTaskById };

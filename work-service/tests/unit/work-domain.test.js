@@ -147,6 +147,28 @@ test("double attendance Postgres transaction rolls back previous checkout if nex
   await assert.rejects(service.doubleAttendance({ shiftId: previousId, nextShiftId: nextId, wifi }, staff(e)), /insert failed/);
   assert.equal(store.attendance[0].checkOut, null); assert.equal(store.attendance.length, 1); assert.equal(transactionOptions.isolationLevel, "Serializable");
 });
+test("zero-length attendance stays visible for review until corrected", async (t) => {
+  const f = await fixture(t, { employee: { salaryType: "monthly", salary: "9100000", standardWorkDays: 26 } });
+  f.setTime("2026-11-13T09:00:00+07:00");
+  const same = "2026-11-12T09:00:00+07:00";
+  const saved = await service.saveAttendance(f.shift.id, { checkIn: same, checkOut: same }, admin);
+  assert.equal(saved.status, "needs_review");
+  const shift = await service.getShiftById(f.shift.id, f.actor);
+  assert.equal(shift.attendanceState, "completed");
+  assert.equal(shift.attendance.status, "needs_review");
+  const [entry] = await service.listAttendance({ employeeId: f.e.id }, f.actor);
+  assert.equal(entry.complete, false);
+  assert.equal(entry.workedSeconds, 0);
+  assert.equal(entry.earnedSalary, "0");
+  assert.equal(entry.penaltyAmount, "0");
+  await service.saveAttendance(f.shift.id, {
+    checkIn: "2026-11-12T07:00:00+07:00", checkOut: "2026-11-12T12:00:00+07:00",
+  }, admin);
+  const [corrected] = await service.listAttendance({ employeeId: f.e.id }, f.actor);
+  assert.equal(corrected.status, "present");
+  assert.equal(corrected.earnedSalary, "350000");
+  assert.equal(corrected.complete, true);
+});
 test("overnight ca can checkout after midnight", async (t) => {
   const f = await fixture(t, { start: "22:00", end: "06:00" });
   f.setTime("2026-11-12T22:00:00+07:00"); await service.checkin({ shiftId: f.shift.id, wifi }, f.actor);
