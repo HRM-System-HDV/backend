@@ -163,13 +163,53 @@ async function getCatalog(kind,id,caller) {
   return row;
 }
 async function createCatalog(kind,payload,caller) {
-  if (kind === "branch") assertBranchWrite(null, caller); else if (kind === "department") access.assertManager(caller); else access.assertAdmin(caller);
-  const data = normalize(kind,payload); await verifyRelations(kind,data);
+  if (kind === "branch") assertBranchWrite(null, caller); else access.assertAdmin(caller);
+  const data = normalize(kind,payload);
+  if (kind === "department" && data.managerId) return createDepartmentWithManager(data, caller);
+  await verifyRelations(kind,data);
   const row = await insert(kind,data);
   return kind === "branch" ? branchView(row, []) : kind === "department" ? departmentView(row, [], caller) : kind === "position" ? positionView(row, []) : row;
 }
+function newDepartmentManagerFilter(caller) {
+  return {
+    departmentId: null,
+    status: "đang làm",
+    ...(caller.role === "manager" ? { branchId: caller.branchId } : {}),
+  };
+}
+async function createDepartmentWithManager(data, caller) {
+  const manager = await find("employee", data.managerId);
+  access.assertEmployeeWrite(manager, {}, caller);
+  const filter = newDepartmentManagerFilter(caller);
+  const unavailable = () => new ValidationError("Người phụ trách phải đang làm việc và chưa thuộc phòng ban nào");
+  const matches = employee => Object.entries(filter).every(([key, value]) => employee[key] === value);
+  if (!matches(manager)) throw unavailable();
+
+  const prisma = database.getPrisma();
+  if (prisma) {
+    try {
+      return await prisma.$transaction(async tx => {
+        const row = await tx.department.create({ data });
+        const updated = await tx.employee.updateMany({
+          where: { id: manager.id, ...filter },
+          data: { departmentId: row.id },
+        });
+        if (!updated.count) throw unavailable();
+        const assigned = await tx.employee.findUnique({ where: { id: manager.id } });
+        return departmentView(serialize(row), [assigned], caller);
+      });
+    } catch (error) { translate(error); }
+  }
+
+  const employee = memory.employee.find(item => item.id === manager.id);
+  if (!employee || !matches(employee)) throw unavailable();
+  const row = { id: randomUUID(), createdAt: new Date().toISOString(), status: "hoạt động", ...data };
+  memory.department.push(row);
+  employee.departmentId = row.id;
+  return departmentView(row, [employee], caller);
+}
 async function updateCatalog(kind,id,payload,caller) {
-  if (kind === "branch") assertBranchWrite(id, caller); else if (kind === "department") access.assertManager(caller); else access.assertAdmin(caller);
+  if (kind === "branch") assertBranchWrite(id, caller); else access.assertAdmin(caller);
   const existing = await find(kind,id); const data = normalize(kind,payload,true);
   await verifyRelations(kind,{...existing,...data});
   if (kind === "position" && data.departmentId !== undefined && data.departmentId !== existing.departmentId) {
@@ -181,7 +221,7 @@ async function updateCatalog(kind,id,payload,caller) {
   return kind === "branch" ? branchView(row, await rows("employee", { branchId: id })) : kind === "position" ? positionView(row, await rows("employee", { positionId: id })) : row;
 }
 async function removeCatalog(kind,id,caller) {
-  if (kind === "branch") assertBranchWrite(id, caller); else if (kind === "department") access.assertManager(caller); else access.assertAdmin(caller);
+  if (kind === "branch") assertBranchWrite(id, caller); else access.assertAdmin(caller);
   await find(kind,id);
   const branchEmployees = kind === "branch" ? await rows("employee",{branchId:id}) : [];
   const prisma = database.getPrisma();
@@ -205,6 +245,16 @@ function departmentView(row, employees, caller) {
 }
 async function listDepartmentManagerCandidates(id, caller) {
   access.assertManager(caller);
+  if (!id) {
+    if (caller.role === "manager" && !caller.branchId) return [];
+    const where = newDepartmentManagerFilter(caller);
+    const select = { id: true, name: true };
+    const prisma = database.getPrisma();
+    if (prisma) return prisma.employee.findMany({ where, select, orderBy: { createdAt: "asc" } });
+    return memory.employee
+      .filter(employee => Object.entries(where).every(([key, value]) => employee[key] === value))
+      .map(({ id, name }) => ({ id, name }));
+  }
   await find("department", id);
   return (await rows("employee", { departmentId: id, status: "đang làm" }))
     .map(employee => ({ id: employee.id, name: employee.name }));

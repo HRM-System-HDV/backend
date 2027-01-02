@@ -23,12 +23,12 @@ const rules = [
   { methods: WRITE, path: /^\/api\/employees(\/|$)/, roles: MANAGERS },
   // Manager/Admin ghi chi nhánh; organization-service kiểm tra phạm vi branchId.
   { methods: WRITE, path: /^\/api\/branches(\/|$)/, roles: MANAGERS },
-  { methods: WRITE, path: /^\/api\/departments(\/|$)/, roles: MANAGERS },
+  { methods: WRITE, path: /^\/api\/departments(\/|$)/, roles: ["admin"] },
   // Danh mục vị trí là admin-only: organization-service chặn bằng assertAdmin,
   // nên gateway cũng phải chặn ở đây — để MANAGERS thì manager lọt qua gateway rồi
   // nhận 403 từ service (xem tests/integration/org.test.js của organization).
   { methods: WRITE, path: /^\/api\/positions(\/|$)/, roles: ["admin"] },
-  { methods: WRITE, path: /^\/api\/shift-templates(\/|$)/, roles: MANAGERS },
+  { methods: WRITE, path: /^\/api\/shift-templates(\/|$)/, roles: ["admin"] },
   // Cấu hình chấm công theo chi nhánh: đọc cho mọi vai trò (service giới hạn đúng
   // chi nhánh của mình), ghi chỉ admin/manager; manager chỉ sửa chi nhánh của mình.
   { methods: ["GET"], path: /^\/api\/attendance\/config$/, roles: ALL },
