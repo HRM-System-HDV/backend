@@ -60,3 +60,19 @@ test("public task deadline round-trips hours and minutes without date-only conve
 test("preflight endpoint is removed", async () => {
   await request(app).post("/api/attendance/preflight").set({"x-user-id":randomUUID(),"x-user-role":"admin"}).send({}).expect(404);
 });
+
+test("managers may read shift templates but only admins may write them", async () => {
+  const admin = { "x-user-id": randomUUID(), "x-user-role": "admin" };
+  const manager = { "x-user-id": randomUUID(), "x-user-role": "manager" };
+  const path = "/api/shift-templates";
+  const payload = { templateCode: "SHIFT-PERMISSIONS", name: "Ca sáng", startTime: "06:00", endTime: "14:00" };
+  const created = await request(app).post(path).set(admin).send(payload).expect(201);
+  const detail = `${path}/${created.body.data.id}`;
+  const list = await request(app).get(path).set(manager).expect(200);
+  assert.ok(list.body.data.some(template => template.id === created.body.data.id));
+  await request(app).post(path).set(manager).send(payload).expect(403);
+  await request(app).put(detail).set(manager).send({ name: "Ca khác" }).expect(403);
+  await request(app).delete(detail).set(manager).expect(403);
+  await request(app).put(detail).set(admin).send({ name: "Ca sáng mới" }).expect(200);
+  await request(app).delete(detail).set(admin).expect(200);
+});

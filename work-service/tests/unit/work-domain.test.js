@@ -26,6 +26,19 @@ function employee(overrides = {}) {
   people.set(e.id, e); return e;
 }
 function staff(e) { return { role: "staff", userId: randomUUID(), employeeId: e.id, branchId: e.branchId }; }
+test("task listing skips deleted assignees and still returns valid tasks", async () => {
+  const removed = employee();
+  const active = employee();
+  const oldTask = await service.createTask({ title: "Old task", assignedTo: removed.id }, admin);
+  const activeTask = await service.createTask({ title: "Active task", assignedTo: active.id }, admin);
+  people.delete(removed.id);
+
+  const listed = await service.listTasks({ assignedTo: active.id }, admin);
+  assert.ok(listed.some(task => task.id === activeTask.id));
+  assert.deepEqual(await service.listTasks({ assignedTo: removed.id }, admin), []);
+  assert.ok((await service.listTasks({}, admin)).some(task => task.id === activeTask.id));
+  assert.ok(!(await service.listTasks({}, admin)).some(task => task.id === oldTask.id));
+});
 const wifi = { bssid: "AA:BB:CC:DD:EE:FF", ssid: "HRM" };
 async function fixture(t, opts = {}) {
   let instant = Date.parse("2026-11-01T00:00:00+07:00");
