@@ -36,4 +36,22 @@ class InsufficientFundsError extends Error {
   }
 }
 
-module.exports = { ValidationError, NotFoundError, DuplicateError, InsufficientFundsError };
+class ForbiddenError extends Error {
+  constructor(message) {
+    super(message || "Không có quyền thực hiện thao tác này");
+    this.name = "ForbiddenError";
+    this.status = 403;
+    this.code = "FORBIDDEN";
+  }
+}
+
+class InternalServerError extends Error {
+  constructor(message) {
+    super(message || "Lỗi hệ thống");
+    this.name = "InternalServerError";
+    this.status = 500;
+    this.code = "INTERNAL_SERVER_ERROR";
+  }
+}
+
+module.exports = { ValidationError, NotFoundError, ForbiddenError, DuplicateError, InsufficientFundsError, InternalServerError };

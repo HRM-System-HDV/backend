@@ -27,4 +27,24 @@ class DuplicateError extends Error {
   }
 }
 
-module.exports = { ValidationError, NotFoundError, DuplicateError };
+class ForbiddenError extends Error {
+  constructor(message) {
+    super(message || "Không có quyền thực hiện thao tác");
+    this.name = "ForbiddenError";
+    this.status = 403;
+    this.code = "FORBIDDEN";
+  }
+}
+
+// 401 = request CHƯA xác thực; 403 (ForbiddenError) = đã xác thực nhưng thiếu quyền.
+// Chuẩn chung của dự án (docs/RULES.md §5.3).
+class UnauthorizedError extends Error {
+  constructor(message) {
+    super(message || "Vui lòng đăng nhập để tiếp tục");
+    this.name = "UnauthorizedError";
+    this.status = 401;
+    this.code = "UNAUTHORIZED";
+  }
+}
+
+module.exports = { ValidationError, NotFoundError, DuplicateError, ForbiddenError, UnauthorizedError };

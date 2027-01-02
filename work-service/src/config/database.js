@@ -11,9 +11,10 @@ try {
   if (!config.databaseUrl) {
     useMemory = true;
   } else {
-    prisma = new PrismaClient();
+    prisma = new PrismaClient({ datasourceUrl: config.databaseUrl });
   }
 } catch (e) {
+  if (config.databaseUrl) throw e;
   useMemory = true;
 }
 
@@ -27,10 +28,7 @@ async function connect() {
     console.log("[work-service] Đã kết nối Postgres");
     return { mode: "postgres" };
   } catch (error) {
-    console.warn("[work-service] Không kết nối được Postgres, fallback memory:", error.message);
-    useMemory = true;
-    prisma = null;
-    return { mode: "memory" };
+    throw new Error(`Không kết nối được Postgres work-service: ${error.message}`, { cause: error });
   }
 }
 

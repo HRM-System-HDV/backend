@@ -1,261 +1,37 @@
 "use strict";
-
 const WorkService = require("../services/WorkService");
-const { validateShift, validateTask, validateAttendance } = require("../validators/workValidator");
-const { ValidationError, NotFoundError } = require("../utils/errors");
-
-async function listShifts(req, res, next) {
-  try {
-    const rows = await WorkService.listShifts(req.query);
-    return res.status(200).json({ data: rows, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function createShift(req, res, next) {
-  try {
-    const errors = validateShift(req.body);
-    if (errors.length) throw new ValidationError(errors.join("; "));
-    const row = await WorkService.createShift(req.body);
-    return res.status(201).json({ data: row, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function updateShift(req, res, next) {
-  try {
-    const row = await WorkService.updateShift(req.params.id, req.body);
-    if (!row) throw new NotFoundError("Không tìm thấy ca làm việc");
-    return res.status(200).json({ data: row, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function deleteShift(req, res, next) {
-  try {
-    const ok = await WorkService.deleteShift(req.params.id);
-    if (!ok) throw new NotFoundError("Không tìm thấy ca làm việc");
-    return res.status(200).json({ data: { ok: true }, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function assignShift(req, res, next) {
-  try {
-    if (!req.body.employeeId) throw new ValidationError("Thiếu employeeId để phân công");
-    const row = await WorkService.updateShift(req.params.id, { employeeId: req.body.employeeId });
-    if (!row) throw new NotFoundError("Không tìm thấy ca làm việc");
-    return res.status(200).json({ data: row, message: "Phân công ca thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function registerShift(req, res, next) {
-  try {
-    if (!req.body.employeeId) throw new ValidationError("Thiếu employeeId để đăng ký ca");
-    const row = await WorkService.registerShift(req.body);
-    return res.status(201).json({ data: row, message: "Đăng ký ca thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function listRegistrations(req, res, next) {
-  try {
-    const rows = await WorkService.listRegistrations(req.query);
-    return res.status(200).json({ data: rows, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function checkin(req, res, next) {
-  try {
-    const errors = validateAttendance(req.body);
-    if (errors.length) throw new ValidationError(errors.join("; "));
-    const row = await WorkService.checkin(req.body);
-    return res.status(201).json({ data: row, message: "Chấm công vào thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function checkout(req, res, next) {
-  try {
-    const errors = validateAttendance(req.body);
-    if (errors.length) throw new ValidationError(errors.join("; "));
-    const row = await WorkService.checkout(req.body);
-    return res.status(200).json({ data: row, message: "Chấm công ra thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function listAttendance(req, res, next) {
-  try {
-    const rows = await WorkService.listAttendance(req.query);
-    return res.status(200).json({ data: rows, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function getConfig(_req, res, next) {
-  try {
-    const cfg = await WorkService.getConfig();
-    return res.status(200).json({ data: cfg, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function updateConfig(req, res, next) {
-  try {
-    const cfg = await WorkService.updateConfig(req.body);
-    return res.status(200).json({ data: cfg, message: "Cập nhật cấu hình thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function listTasks(req, res, next) {
-  try {
-    const rows = await WorkService.listTasks(req.query);
-    return res.status(200).json({ data: rows, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function createTask(req, res, next) {
-  try {
-    const errors = validateTask(req.body);
-    if (errors.length) throw new ValidationError(errors.join("; "));
-    const row = await WorkService.createTask(req.body);
-    return res.status(201).json({ data: row, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function updateTask(req, res, next) {
-  try {
-    const errors = validateTask({ title: "x", ...req.body });
-    if (errors.length && !req.body.title) {
-      // Cho phép update từng phần, chỉ check status
-      if (req.body.status && !["pending", "in_progress", "done"].includes(req.body.status)) {
-        throw new ValidationError(errors.join("; "));
-      }
-    } else if (errors.length) throw new ValidationError(errors.join("; "));
-    const row = await WorkService.updateTask(req.params.id, req.body);
-    if (!row) throw new NotFoundError("Không tìm thấy tác vụ");
-    return res.status(200).json({ data: row, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function deleteTask(req, res, next) {
-  try {
-    const ok = await WorkService.deleteTask(req.params.id);
-    if (!ok) throw new NotFoundError("Không tìm thấy tác vụ");
-    return res.status(200).json({ data: { ok: true }, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function getShift(req, res, next) {
-  try {
-    const row = await WorkService.getShiftById(req.params.id);
-    if (!row) throw new NotFoundError("Không tìm thấy ca làm việc");
-    return res.status(200).json({ data: row, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function getTask(req, res, next) {
-  try {
-    const row = await WorkService.getTaskById(req.params.id);
-    if (!row) throw new NotFoundError("Không tìm thấy tác vụ");
-    return res.status(200).json({ data: row, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function listTemplates(_req, res, next) {
-  try {
-    const rows = await WorkService.listTemplates();
-    return res.status(200).json({ data: rows, message: "Thao tác thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function createTemplate(req, res, next) {
-  try {
-    if (!req.body.name || !req.body.startTime || !req.body.endTime) {
-      throw new ValidationError("Thiếu name, startTime hoặc endTime");
-    }
-    const row = await WorkService.createTemplate({
-      name: req.body.name,
-      startTime: req.body.startTime,
-      endTime: req.body.endTime,
-    });
-    return res.status(201).json({ data: row, message: "Tạo khung ca thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function updateTemplate(req, res, next) {
-  try {
-    const row = await WorkService.updateTemplate(req.params.id, req.body);
-    if (!row) throw new NotFoundError("Không tìm thấy khung ca");
-    return res.status(200).json({ data: row, message: "Cập nhật khung ca thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
-async function deleteTemplate(req, res, next) {
-  try {
-    const ok = await WorkService.deleteTemplate(req.params.id);
-    if (!ok) throw new NotFoundError("Không tìm thấy khung ca");
-    return res.status(200).json({ data: { ok: true }, message: "Xóa khung ca thành công" });
-  } catch (e) {
-    return next(e);
-  }
-}
-
+const { callerFrom } = require("../utils/caller");
+const execute = (operation, status = 200) => async (req, res, next) => {
+  try { const data = await operation(req, callerFrom(req)); return res.status(status).json({ data, message: "Thao tác thành công" }); }
+  catch (error) { return next(error); }
+};
 module.exports = {
-  listShifts,
-  createShift,
-  updateShift,
-  deleteShift,
-  assignShift,
-  registerShift,
-  listRegistrations,
-  getShift,
-  checkin,
-  checkout,
-  listAttendance,
-  getConfig,
-  updateConfig,
-  listTasks,
-  createTask,
-  updateTask,
-  deleteTask,
-  getTask,
-  listTemplates,
-  createTemplate,
-  updateTemplate,
-  deleteTemplate,
+  listShifts: execute((req, caller) => WorkService.listShifts(req.query, caller)),
+  listShiftSummary: execute((req, caller) => WorkService.listShiftSummary(caller, req.query.branchId)),
+  getShift: execute((req, caller) => WorkService.getShiftById(req.params.id, caller)),
+  createShift: execute((req, caller) => WorkService.createShift(req.body, caller), 201),
+  updateShift: execute((req, caller) => WorkService.updateShift(req.params.id, req.body, caller)),
+  deleteShift: execute((req, caller) => WorkService.deleteShift(req.params.id, caller)),
+  assignShift: execute((req, caller) => WorkService.updateShift(req.params.id, { employeeId: req.body.employeeId }, caller)),
+  cancelApprovedLeave: execute((req, caller) => WorkService.cancelApprovedLeave(req.body, caller)),
+  swapShifts: execute((req, caller) => WorkService.swapShiftEmployees(req.body, caller)),
+  swapReceipt: execute((req, caller) => WorkService.getSwapReceipt(req.params.requestId, caller)),
+  listTemplates: execute((_req, caller) => WorkService.listTemplates(caller)),
+  createTemplate: execute((req, caller) => WorkService.createTemplate(req.body, caller), 201),
+  updateTemplate: execute((req, caller) => WorkService.updateTemplate(req.params.id, req.body, caller)),
+  deleteTemplate: execute((req, caller) => WorkService.deleteTemplate(req.params.id, caller)),
+  registerShift: execute((req, caller) => WorkService.registerShift(req.body, caller), 201),
+  listRegistrations: execute((req, caller) => WorkService.listRegistrations(req.query, caller)),
+  deleteRegistration: execute((req, caller) => WorkService.deleteRegistration(req.params.id, caller)),
+  getConfig: execute((req, caller) => WorkService.getConfig(caller, req.query.branchId)),
+  updateConfig: execute((req, caller) => WorkService.updateConfig(req.body, caller, req.query.branchId)),
+  checkin: execute((req, caller) => WorkService.checkin(req.body, caller), 201),
+  checkout: execute((req, caller) => WorkService.checkout(req.body, caller)),
+  doubleAttendance: execute((req, caller) => WorkService.doubleAttendance(req.body, caller)),
+  saveAttendance: execute((req, caller) => WorkService.saveAttendance(req.params.shiftId, req.body, caller)),
+  listAttendance: execute((req, caller) => WorkService.listAttendance(req.query, caller)),
+  listTasks: execute((req, caller) => WorkService.listTasks(req.query, caller)),
+  createTask: execute((req, caller) => WorkService.createTask(req.body, caller), 201),
+  updateTask: execute((req, caller) => WorkService.updateTask(req.params.id, req.body, caller)),
+  deleteTask: execute((req, caller) => WorkService.deleteTask(req.params.id, caller)),
 };

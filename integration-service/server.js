@@ -4,17 +4,20 @@ require("dotenv").config();
 const app = require("./src/app");
 const config = require("./src/config");
 const database = require("./src/config/database");
-const { seed } = require("./prisma/seed");
+const { recoverPendingSwaps } = require("./src/services/IntegrationService");
+
+async function reconcileSwaps() {
+  try { await recoverPendingSwaps(); }
+  catch (err) { console.warn("Lỗi đối soát đơn đổi ca:", err.message); }
+  finally { setTimeout(reconcileSwaps, 30000).unref(); }
+}
 
 async function startServer() {
   try {
     await database.connect();
-    // Tự động seed nếu kết nối được Postgres
-    await seed().catch((e) => {
-      console.warn("[integration-service] Seed bỏ qua:", e.message);
-    });
-
+    await require("node:fs/promises").mkdir(config.storageDir, { recursive: true });
     if (require.main === module) {
+      void reconcileSwaps();
       app.listen(config.port, () => {
         console.log(`[${config.serviceName}] running at http://localhost:${config.port}`);
       });
@@ -25,6 +28,6 @@ async function startServer() {
   }
 }
 
-startServer();
+if (require.main === module) startServer();
 
 module.exports = app;
