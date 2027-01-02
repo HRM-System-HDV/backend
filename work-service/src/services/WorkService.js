@@ -138,8 +138,12 @@ async function updateConfig(payload, caller, requestedBranchId) {
 }
 
 async function listTemplates(caller) { requireCaller(caller); return rows("shiftTemplate"); }
+function requireTemplateAdmin(caller) {
+  requireCaller(caller);
+  if (caller.internal || caller.role !== "admin") throw new ForbiddenError("Chỉ Quản trị viên được thay đổi khung ca mẫu");
+}
 async function createTemplate(payload, caller) {
-  manager(caller);
+  requireTemplateAdmin(caller);
   const data = fields(payload, ["templateCode", "name", "startTime", "endTime"]);
   data.templateCode = requiredText(data.templateCode, "templateCode"); data.name = requiredText(data.name, "name");
   time.clock(data.startTime); time.clock(data.endTime);
@@ -150,7 +154,7 @@ async function createTemplate(payload, caller) {
   });
 }
 async function updateTemplate(key, payload, caller) {
-  manager(caller); id(key);
+  requireTemplateAdmin(caller); id(key);
   const data = fields(payload, ["name", "startTime", "endTime"]);
   if (data.name !== undefined) data.name = requiredText(data.name, "name");
   for (const key of ["startTime", "endTime"]) if (data[key] !== undefined) time.clock(data[key]);
@@ -161,7 +165,7 @@ async function updateTemplate(key, payload, caller) {
   });
 }
 async function deleteTemplate(key, caller) {
-  manager(caller); id(key);
+  requireTemplateAdmin(caller); id(key);
   return atomic(async (tx) => {
     for (const model of ["shift", "shiftRegistration", "task"]) if ((await rows(model, tx)).some((r) => r.templateId === key)) throw new ConflictError("Ca mẫu đang được sử dụng");
     return remove("shiftTemplate", key, tx);
@@ -643,7 +647,14 @@ async function listTasks(query = {}, caller) {
   if (query.workDate) time.day(query.workDate);
   for (const task of await rows("task")) {
     if (query.status && task.status !== query.status || query.assignedTo && task.assignedTo !== query.assignedTo || query.workDate && (!task.workDate || time.day(task.workDate) !== query.workDate)) continue;
-    try { await taskScope(task, caller); output.push(task); } catch (error) { if (error.status !== 403) throw error; }
+    try {
+      await taskScope(task, caller);
+      output.push(task);
+    } catch (error) {
+      // Một nhiệm vụ cũ có thể vẫn trỏ tới hồ sơ nhân viên đã bị xóa.
+      if (error.status === 403 || (task.assignedTo && error.status === 404)) continue;
+      throw error;
+    }
   }
   const names = new Map();
   return Promise.all(output.map((task) => withPhotoSubmitterName(task, names)));

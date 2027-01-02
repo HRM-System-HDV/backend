@@ -67,7 +67,6 @@ const cases = [
   ["DELETE", "/api/employees/e-1", "admin", true],
 
   // Gateway cho Manager/Admin ghi chi nhánh; Org kiểm tra phạm vi branchId.
-  // Phòng ban vẫn là nghiệp vụ vận hành chi nhánh nên manager ghi được.
   ["POST", "/api/branches", "staff", false],
   ["POST", "/api/branches", "manager", true],
   ["POST", "/api/auth/internal/employee-roles", "admin", false],
@@ -75,7 +74,10 @@ const cases = [
   ["PUT", "/api/branches/CN01", "manager", true],
   ["PUT", "/api/branches/CN01", "admin", true],
   ["DELETE", "/api/departments/d1", "staff", false],
-  ["POST", "/api/departments", "manager", true],
+  ["GET", "/api/departments", "manager", true],
+  ["POST", "/api/departments", "manager", false],
+  ["PUT", "/api/departments/d1", "manager", false],
+  ["DELETE", "/api/departments/d1", "manager", false],
 
   // Phân ca là việc của quản lý; đăng ký/hủy đăng ký là của nhân viên.
   ["POST", "/api/shifts", "staff", false],
@@ -88,6 +90,10 @@ const cases = [
   ["POST", "/api/shifts/unregister", "staff", true],
   ["DELETE", "/api/shifts/registrations/r1", "staff", true],
   ["POST", "/api/shift-templates", "staff", false],
+  ["GET", "/api/shift-templates", "manager", true],
+  ["POST", "/api/shift-templates", "manager", false],
+  ["PUT", "/api/shift-templates/t1", "manager", false],
+  ["DELETE", "/api/shift-templates/t1", "manager", false],
   ["PUT", "/api/shift-templates/t1", "admin", true],
 
   ["PUT", "/api/attendance/config", "staff", false],
